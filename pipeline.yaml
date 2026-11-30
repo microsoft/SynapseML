@@ -194,7 +194,7 @@ jobs:
       - task: AzureCLI@2
         displayName: 'Publish Artifacts'
         inputs:
-          azureSubscription: 'SynapseML Build'
+          azureSubscription: 'SynapseML OSS Build'
           scriptLocation: inlineScript
           scriptType: bash
           inlineScript: |
@@ -218,7 +218,7 @@ jobs:
           SYNAPSEML_ENABLE_PUBLISH: true
       - task: AzureCLI@2
         inputs:
-          azureSubscription: 'SynapseML Build'
+          azureSubscription: 'SynapseML OSS Build'
           scriptLocation: inlineScript
           scriptType: bash
           inlineScript: |
@@ -318,7 +318,7 @@ jobs:
     - task: AzureCLI@2
       displayName: 'Fabric cleanup preflight'
       inputs:
-        azureSubscription:  'SynapseML Build'
+        azureSubscription:  'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -354,7 +354,7 @@ jobs:
       displayName: 'E2E'
       condition: succeeded()
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -469,7 +469,7 @@ jobs:
       condition: and(eq(variables.isMaster, true), eq('${{ parameters.publishDockerImages }}', true))
       displayName: Push Dev Images to ACR
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -484,7 +484,7 @@ jobs:
       condition: and(eq('${{ parameters.publishDockerImages }}', true), eq(variables.isMaster, true), startsWith(variables['gittag'], 'v'))
       displayName: Push Release Image to ACR
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -565,7 +565,7 @@ jobs:
       - task: AzureKeyVault@2
         condition: and(eq(variables.isMaster, true), startsWith(variables['tag'], 'v'))
         inputs:
-          azureSubscription: 'SynapseML Build'
+          azureSubscription: 'SynapseML OSS Build'
           keyVaultName: mmlspark-keys
       - bash: |
           set -e
@@ -659,7 +659,7 @@ jobs:
       retryCountOnTaskFailure: 1
       timeoutInMinutes: 40
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -741,7 +741,7 @@ jobs:
       retryCountOnTaskFailure: 3
       timeoutInMinutes: 20
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -779,7 +779,7 @@ jobs:
       displayName: 'Test Website Samples'
       timeoutInMinutes: 30
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -969,7 +969,7 @@ jobs:
       retryCountOnTaskFailure: 1
       timeoutInMinutes: 90
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -997,7 +997,7 @@ jobs:
         retryCountOnTaskFailure: 3
         continueOnError: true
         inputs:
-          azureSubscription: 'SynapseML Build'
+          azureSubscription: 'SynapseML OSS Build'
           keyVaultName: mmlspark-keys
           SecretsFilter: codecov-token
       - template: templates/codecov.yml
@@ -1184,7 +1184,7 @@ jobs:
       displayName: 'Publish OSS to local Maven'
       timeoutInMinutes: 20
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -1375,7 +1375,7 @@ jobs:
       displayName: 'Compile Internal against OSS'
       timeoutInMinutes: 15
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -1441,7 +1441,7 @@ jobs:
       condition: and(succeeded(), eq(variables['COMPAT_LANE'], 'scala'))
       retryCountOnTaskFailure: 3
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         keyVaultName: mmlspark-keys
     - template: templates/fabric_kv.yml
       parameters:
@@ -1451,7 +1451,7 @@ jobs:
       timeoutInMinutes: 60
       condition: and(succeeded(), eq(variables['COMPAT_LANE'], 'scala'))
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -1514,7 +1514,7 @@ jobs:
       displayName: 'Package Internal Python against OSS'
       timeoutInMinutes: 15
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -1552,7 +1552,7 @@ jobs:
       displayName: 'Run Internal Python compatibility tests'
       timeoutInMinutes: 30
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |

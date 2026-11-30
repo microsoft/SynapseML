@@ -103,6 +103,30 @@ def test_pipeline_and_templates_parse():
         assert yaml.safe_load(tpl.read_text()) is not None, f"{tpl} failed to parse"
 
 
+def _azure_subscriptions(node):
+    if isinstance(node, dict):
+        inputs = node.get("inputs")
+        if isinstance(inputs, dict) and "azureSubscription" in inputs:
+            yield inputs["azureSubscription"]
+        for value in node.values():
+            yield from _azure_subscriptions(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _azure_subscriptions(value)
+
+
+def test_public_pipeline_uses_only_its_dedicated_service_connections():
+    # The public pipeline has its own Azure service connection, separate from
+    # internal pipelines.
+    files = [PIPELINE, *sorted((REPO_ROOT / "templates").glob("*.yml"))]
+    used = {
+        name
+        for path in files
+        for name in _azure_subscriptions(yaml.safe_load(path.read_text()))
+    }
+    assert used == {"SynapseML OSS Build", "SynapseMLFabricTestCreds"}
+
+
 def test_pipeline_has_no_release_branch_replay():
     text = _pipeline_text()
     data = yaml.safe_load(text)
@@ -370,7 +394,7 @@ def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
     assert len(live_steps) == 2
     for step in live_steps:
         assert step["env"] == expected_env
-        assert step["inputs"]["azureSubscription"] == "SynapseML Build"
+        assert step["inputs"]["azureSubscription"] == "SynapseML OSS Build"
         script = step["inputs"]["inlineScript"]
         assert "fabric-spark-cli" not in script
         assert "INTEGRATION_AUTH_MODE" not in script
