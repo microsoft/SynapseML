@@ -434,6 +434,7 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
     certificate_job = jobs["FabricTestCertificate"]
+    fetch_certificate = "${{ if eq(parameters.fetchFabricCertificate, true) }}"
 
     # The certificate vault admits only this pool's network, so nothing else reads it.
     assert certificate_job["pool"] == {"name": "ELITE-NBUtils-azurelinux3-nsp-pool"}
@@ -441,7 +442,14 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
     for name, job in jobs.items():
         if name != "FabricTestCertificate":
             assert "fabric-cert-kv-name" not in yaml.safe_dump(job), name
+            assert "ELITE-NBUtils" not in yaml.safe_dump(job), name
     assert "fabric-cert-kv-name" not in FABRIC_KEY_VAULT_TPL.read_text()
+
+    # Azure DevOps holds a run that names an unauthorized pool, so the job exists only
+    # when the fetch is on, and a failed fetch is a warning.
+    assert {fetch_certificate: [certificate_job]} in data["jobs"]
+    assert certificate_job not in data["jobs"]
+    assert certificate_job["continueOnError"] is True
 
     # It runs whenever either consumer does, and never for forks.
     condition = certificate_job["condition"]
@@ -487,8 +495,16 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
         "['fabricCertificate.certificate'] ]"
     )
     for consumer in ("FabricE2E", "InternalCompat"):
-        assert "FabricTestCertificate" in jobs[consumer]["dependsOn"]
-        assert jobs[consumer]["variables"]["sempy-integration-certificate"] == mapping
+        job = jobs[consumer]
+        assert {fetch_certificate: ["FabricTestCertificate"]} in job["dependsOn"]
+        assert "FabricTestCertificate" not in job["dependsOn"]
+        assert job["variables"][fetch_certificate] == {
+            "sempy-integration-certificate": mapping
+        }
+        assert job["variables"]["${{ else }}"] == {"sempy-integration-certificate": ""}
+        assert "sempy-integration-certificate" not in job["variables"]
+        # Without the certificate the Fabric tests fail, and that is a warning for now.
+        assert job["continueOnError"] is True
     # Matrix variables override job variables, so only the Scala leg receives it.
     matrix = jobs["InternalCompat"]["strategy"]["matrix"]
     assert matrix["python"]["sempy-integration-certificate"] == ""

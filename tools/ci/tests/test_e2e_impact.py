@@ -371,7 +371,11 @@ def test_cli_emits_exact_complete_output_contract(make_pr, reason):
 
 def test_pipeline_gates_only_audited_families_and_keeps_full_schedule():
     pipeline = yaml.safe_load((ROOT / "pipeline.yaml").read_text())
-    jobs = {job["job"]: job for job in pipeline["jobs"] if "job" in job}
+    jobs = {}
+    for entry in pipeline["jobs"]:
+        # A conditionally included job sits one level down, under its expression key.
+        group = [entry] if "job" in entry else next(iter(entry.values()))
+        jobs.update((job["job"], job) for job in group)
     job_suites = {
         "DatabricksCPUE2E": "databricks_cpu",
         "DatabricksGPUE2E": "databricks_gpu",
