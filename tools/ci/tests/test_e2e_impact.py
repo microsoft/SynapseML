@@ -385,8 +385,17 @@ def test_pipeline_gates_only_audited_families_and_keeps_full_schedule():
             f"['detectTestImpact.{OUTPUTS[suite]}'], 'false')"
         ) in condition
         assert "succeeded()" in condition
-        assert jobs[job]["dependsOn"] == "BuildAndCacheSbt"
-    for job in set(jobs) - set(job_suites):
+        depends_on = jobs[job]["dependsOn"]
+        if isinstance(depends_on, str):
+            depends_on = [depends_on]
+        assert "BuildAndCacheSbt" in depends_on
+    # The certificate job exists only to serve the Fabric family, so it shares its gate.
+    certificate_condition = jobs["FabricTestCertificate"]["condition"]
+    assert (
+        "ne(dependencies.BuildAndCacheSbt.outputs"
+        f"['detectTestImpact.{OUTPUTS['fabric']}'], 'false')"
+    ) in certificate_condition
+    for job in set(jobs) - set(job_suites) - {"FabricTestCertificate"}:
         assert "detectTestImpact" not in jobs[job].get("condition", "")
     prewarm = jobs["BuildAndCacheSbt"]["steps"]
     assert prewarm[0]["fetchDepth"] >= 2

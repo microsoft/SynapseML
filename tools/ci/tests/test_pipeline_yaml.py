@@ -50,14 +50,18 @@ def _secret_filter(value):
     return set(value.replace(",", " ").split())
 
 
-def _fabric_certificate_script():
-    data = yaml.safe_load(FABRIC_KEY_VAULT_TPL.read_text())
-    certificate_task = next(
+def _fabric_certificate_task():
+    data = yaml.safe_load(_pipeline_text())
+    jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
+    return next(
         step
-        for step in data["steps"]
+        for step in jobs["FabricTestCertificate"]["steps"]
         if step.get("displayName") == "Get Fabric Test Certificate from Key Vault"
     )
-    return certificate_task["inputs"]["inlineScript"]
+
+
+def _fabric_certificate_script():
+    return _fabric_certificate_task()["inputs"]["inlineScript"]
 
 
 def _run_fabric_certificate_script(
@@ -371,7 +375,6 @@ def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
     )
     assert bootstrap_filter == {
         "fabric-test-kv-name",
-        "fabric-cert-kv-name",
         "ado-feed-token",
         "nexus-un",
         "nexus-pw",
@@ -413,14 +416,59 @@ def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
     )
 
     fabric_template = yaml.safe_load(FABRIC_KEY_VAULT_TPL.read_text())
-    assert len(fabric_template["steps"]) == 2
-    credential_task, certificate_task = fabric_template["steps"]
+    assert len(fabric_template["steps"]) == 1
+    credential_task = fabric_template["steps"][0]
     assert credential_task["inputs"]["KeyVaultName"] == "$(fabric-test-kv-name)"
     assert _secret_filter(credential_task["inputs"]["SecretsFilter"]) == {
         "sempy-integration-region",
         "sempy-integration-account",
         "sempy-integration-workspace-prefix",
     }
+    publish_template = yaml.safe_load(PUBLISH_TPL.read_text())
+    assert publish_template["steps"][0]["env"]["ADO-FEED-TOKEN"] == (
+        "$(ado-feed-token)"
+    )
+
+
+def test_fabric_certificate_is_read_only_on_the_approved_pool():
+    data = yaml.safe_load(_pipeline_text())
+    jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
+    certificate_job = jobs["FabricTestCertificate"]
+
+    # The certificate vault admits only this pool's network, so nothing else reads it.
+    assert certificate_job["pool"] == {"name": "ELITE-NBUtils-azurelinux3-nsp-pool"}
+    assert certificate_job["dependsOn"] == "BuildAndCacheSbt"
+    for name, job in jobs.items():
+        if name != "FabricTestCertificate":
+            assert "fabric-cert-kv-name" not in yaml.safe_dump(job), name
+    assert "fabric-cert-kv-name" not in FABRIC_KEY_VAULT_TPL.read_text()
+
+    # It runs whenever either consumer does, and never for forks.
+    condition = certificate_job["condition"]
+    assert "succeeded()" in condition
+    assert "ne(variables['System.PullRequest.IsFork'], 'True')" in condition
+    assert "parameters.testFabricE2E" in condition
+    assert "detectTestImpact.runFabricE2E" in condition
+    assert "eq(variables.isPR, true)" in condition
+
+    steps = certificate_job["steps"]
+    assert steps[0] == {"checkout": "none"}
+    assert steps[1]["template"] == "templates/kv.yml"
+    assert _secret_filter(steps[1]["parameters"]["secretsFilter"]) == {
+        "fabric-test-kv-name",
+        "fabric-cert-kv-name",
+    }
+    account_task, certificate_task = steps[2:]
+    assert account_task["inputs"]["KeyVaultName"] == "$(fabric-test-kv-name)"
+    assert _secret_filter(account_task["inputs"]["SecretsFilter"]) == {
+        "sempy-integration-account"
+    }
+    for task in (account_task, certificate_task):
+        assert task["inputs"]["azureSubscription"] == "SynapseMLFabricTestCreds"
+        assert task["retryCountOnTaskFailure"] == 2
+        assert not task.get("continueOnError", False)
+
+    assert certificate_task["name"] == "fabricCertificate"
     certificate_script = certificate_task["inputs"]["inlineScript"]
     assert "set -euo pipefail" in certificate_script
     assert 'certificate_secret_name="${username}-${tenant}"' in certificate_script
@@ -433,10 +481,18 @@ def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
         "FABRIC_CERT_KEY_VAULT_NAME": "$(fabric-cert-kv-name)",
         "INTEGRATION_ACCOUNT": "$(sempy-integration-account)",
     }
-    publish_template = yaml.safe_load(PUBLISH_TPL.read_text())
-    assert publish_template["steps"][0]["env"]["ADO-FEED-TOKEN"] == (
-        "$(ado-feed-token)"
+
+    mapping = (
+        "$[ dependencies.FabricTestCertificate.outputs"
+        "['fabricCertificate.certificate'] ]"
     )
+    for consumer in ("FabricE2E", "InternalCompat"):
+        assert "FabricTestCertificate" in jobs[consumer]["dependsOn"]
+        assert jobs[consumer]["variables"]["sempy-integration-certificate"] == mapping
+    # Matrix variables override job variables, so only the Scala leg receives it.
+    matrix = jobs["InternalCompat"]["strategy"]["matrix"]
+    assert matrix["python"]["sempy-integration-certificate"] == ""
+    assert "sempy-integration-certificate" not in matrix["scala"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="certificate retrieval requires Bash")
@@ -447,8 +503,8 @@ def test_fabric_certificate_lookup_derives_the_existing_secret_name(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == (
-        "##vso[task.setvariable variable=sempy-integration-certificate;"
-        "issecret=true]test-pfx\n"
+        "##vso[task.setvariable variable=certificate;"
+        "issecret=true;isoutput=true]test-pfx\n"
     )
     assert "test-admin-test-tenant" not in result.stdout
     assert az_args.read_text().splitlines() == [
@@ -693,7 +749,6 @@ def test_internal_python_isolates_typing_from_spark_tests():
     "template,step_name",
     [
         (FABRIC_KEY_VAULT_TPL, "Get Fabric Test Credentials from Key Vault"),
-        (FABRIC_KEY_VAULT_TPL, "Get Fabric Test Certificate from Key Vault"),
         (
             REPO_ROOT / "templates" / "publish_coverage_ado.yml",
             "Publish Code Coverage to Azure DevOps",

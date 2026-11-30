@@ -283,8 +283,92 @@ jobs:
   steps:
     - template: templates/databricks_e2e_steps.yml
 
-- job: FabricE2E
+# The Fabric test-user certificate vault admits requests only from an approved
+# network pool. This is the only job that runs there: it reads the certificate and
+# passes it to FabricE2E and InternalCompat as a secret output, so they keep their
+# hosted-agent toolchain. Its condition is the union of theirs, and never forks.
+- job: FabricTestCertificate
   dependsOn: BuildAndCacheSbt
+  displayName: 'Fetch Fabric test certificate'
+  condition: >-
+    and(
+      succeeded(),
+      ne(variables['System.PullRequest.IsFork'], 'True'),
+      or(
+        and(
+          eq(variables.runTests, 'True'),
+          eq('${{ parameters.testFabricE2E }}', true),
+          ne(dependencies.BuildAndCacheSbt.outputs['detectTestImpact.runFabricE2E'], 'false')
+        ),
+        eq(variables.isPR, true)
+      )
+    )
+  timeoutInMinutes: 15
+  cancelTimeoutInMinutes: 0
+  pool:
+    name: ELITE-NBUtils-azurelinux3-nsp-pool
+  # Run the tasks in the image that other users of this pool rely on for the
+  # Azure CLI, rather than depending on the pool host's toolchain.
+  container: mcr.microsoft.com/onebranch/azurelinux/build:3.0
+  steps:
+    - checkout: none
+    - template: templates/kv.yml
+      parameters:
+        secretsFilter: >
+          fabric-test-kv-name,
+          fabric-cert-kv-name
+    - task: AzureKeyVault@2
+      displayName: 'Get Fabric Test Account from Key Vault'
+      retryCountOnTaskFailure: 2
+      inputs:
+        azureSubscription: 'SynapseMLFabricTestCreds'
+        KeyVaultName: '$(fabric-test-kv-name)'
+        SecretsFilter: sempy-integration-account
+        RunAsPreJob: false
+    - task: AzureCLI@2
+      name: fabricCertificate
+      displayName: 'Get Fabric Test Certificate from Key Vault'
+      retryCountOnTaskFailure: 2
+      inputs:
+        azureSubscription: 'SynapseMLFabricTestCreds'
+        scriptType: 'bash'
+        scriptLocation: 'inlineScript'
+        inlineScript: |
+          set -euo pipefail
+
+          username="${INTEGRATION_ACCOUNT%%@*}"
+          tenant_domain="${INTEGRATION_ACCOUNT#*@}"
+          tenant="${tenant_domain%%.*}"
+          if [[ "$tenant_domain" == "$INTEGRATION_ACCOUNT" ||
+                -z "$username" ||
+                -z "$tenant" ||
+                "$tenant_domain" == *"@"* ]]; then
+            echo "Fabric integration account must use the username@tenant format." >&2
+            exit 1
+          fi
+          certificate_secret_name="${username}-${tenant}"
+          certificate_value="$(
+            az keyvault secret show \
+              --vault-name "$FABRIC_CERT_KEY_VAULT_NAME" \
+              --name "$certificate_secret_name" \
+              --query value \
+              --output tsv \
+              --only-show-errors
+          )"
+          if [ -z "$certificate_value" ]; then
+            echo "Fabric integration certificate was empty." >&2
+            exit 1
+          fi
+          printf '##vso[task.setvariable variable=certificate;issecret=true;isoutput=true]%s\n' \
+            "$certificate_value"
+      env:
+        FABRIC_CERT_KEY_VAULT_NAME: $(fabric-cert-kv-name)
+        INTEGRATION_ACCOUNT: $(sempy-integration-account)
+
+- job: FabricE2E
+  dependsOn:
+    - BuildAndCacheSbt
+    - FabricTestCertificate
   displayName: 'Fabric E2E'
   condition: >-
     and(
@@ -298,6 +382,8 @@ jobs:
   cancelTimeoutInMinutes: 5
   pool:
     vmImage: $(UBUNTU_VERSION)
+  variables:
+    sempy-integration-certificate: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.certificate'] ]
   steps:
     - template: templates/sbt_cache.yml
     - template: templates/update_cli.yml
@@ -306,7 +392,6 @@ jobs:
       parameters:
         secretsFilter: >
           fabric-test-kv-name,
-          fabric-cert-kv-name,
           ado-feed-token,
           nexus-un,
           nexus-pw,
@@ -1076,7 +1161,9 @@ jobs:
   # (build 231549771), so 120 is generous; it is kept rather than tightened because
   # spark.aifunc calls live AI services and its 22.8 min is service-latency bound.
   timeoutInMinutes: 120
-  dependsOn: BuildAndCacheSbt
+  dependsOn:
+    - BuildAndCacheSbt
+    - FabricTestCertificate
   pool:
     vmImage: $(UBUNTU_VERSION)
   # Scala and Python validation are independent -- neither reads the other's output --
@@ -1098,6 +1185,10 @@ jobs:
         COMPAT_LANE: scala
       python:
         COMPAT_LANE: python
+        # Overrides the job-level certificate mapping below, so only the Scala leg
+        # receives the certificate (matrix variables take precedence; a lane-scoped
+        # iif() cannot work because matrix variables are not visible to it).
+        sempy-integration-certificate: ''
   # sbt on Java 17 needs java.util.prefs opened reflectively. Setting it here
   # rather than on individual sbt commands covers every JVM the job starts,
   # including templates/sbt_cache.yml's prewarm, the Internal test loop, and any
@@ -1115,6 +1206,7 @@ jobs:
   # line cannot match.
   variables:
     JAVA_TOOL_OPTIONS: '--add-opens=java.prefs/java.util.prefs=ALL-UNNAMED'
+    sempy-integration-certificate: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.certificate'] ]
   steps:
     # Explicit paths: a multi-repo job otherwise nests every repo under a folder
     # named after it, which moves the OSS root off $(Build.SourcesDirectory). That
