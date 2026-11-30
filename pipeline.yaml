@@ -1665,6 +1665,10 @@ jobs:
         INTEGRATION_ACCOUNT: $(sempy-integration-account)
         INTEGRATION_CERTIFICATE: $(sempy-integration-certificate)
         INTEGRATION_WORKSPACE_PREFIX: $(sempy-integration-workspace-prefix)
+        # Internal's shared test Spark session looks up a Fabric workspace, which
+        # signs in to Fabric. The ebm and predict suites never use it, so a
+        # placeholder ID lets them run without the certificate.
+        INTEGRATION_WORKSPACE_ID: 00000000-0000-0000-0000-000000000000
     - task: AzureCLI@2
       displayName: 'Package Internal Python against OSS'
       timeoutInMinutes: 15
