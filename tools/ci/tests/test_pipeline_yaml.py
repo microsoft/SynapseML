@@ -65,7 +65,7 @@ def _fabric_certificate_script():
 
 
 def _run_fabric_certificate_script(
-    tmp_path, account, certificate="test-pfx", az_exit=0
+    tmp_path, account, certificate="dGVzdC1wZng=", az_exit=0
 ):
     mock_az = tmp_path / "az"
     mock_az.write_text(
@@ -355,12 +355,14 @@ def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
     fabric_e2e = jobs["FabricE2E"]
+    fetch_certificate = "${{ if eq(parameters.fetchFabricCertificate, true) }}"
 
-    condition = fabric_e2e["condition"]
-    assert "succeeded()" in condition
-    assert "variables.runTests" in condition
-    assert "parameters.testFabricE2E" in condition
-    assert "System.PullRequest.IsFork" in condition
+    for branch in (fetch_certificate, "${{ else }}"):
+        condition = fabric_e2e[branch]["condition"]
+        assert "succeeded()" in condition
+        assert "variables.runTests" in condition
+        assert "parameters.testFabricE2E" in condition
+        assert "System.PullRequest.IsFork" in condition
 
     template_steps = {
         step["template"]: step
@@ -390,7 +392,8 @@ def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
     ]
     expected_env = {
         "INTEGRATION_ENV": "$(sempy-integration-region)",
-        "INTEGRATION_ACCOUNT": "$(sempy-integration-account)",
+        fetch_certificate: {"INTEGRATION_ACCOUNT": "$(fabric-certificate-account)"},
+        "${{ else }}": {"INTEGRATION_ACCOUNT": "$(sempy-integration-account)"},
         "INTEGRATION_CERTIFICATE": "$(sempy-integration-certificate)",
         "INTEGRATION_WORKSPACE_PREFIX": "$(sempy-integration-workspace-prefix)",
     }
@@ -402,6 +405,10 @@ def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
         assert "fabric-spark-cli" not in script
         assert "INTEGRATION_AUTH_MODE" not in script
     assert "authentication=key-vault" in live_steps[0]["inputs"]["inlineScript"]
+    # A run without the certificate says so instead of failing only at sign-in.
+    assert (
+        '-z "${INTEGRATION_CERTIFICATE:-}"' in live_steps[0]["inputs"]["inlineScript"]
+    )
     assert "fabricE2EAuthMode" not in _pipeline_text()
 
     key_vault_template = yaml.safe_load(KEY_VAULT_TPL.read_text())
@@ -494,17 +501,44 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
         "$[ dependencies.FabricTestCertificate.outputs"
         "['fabricCertificate.certificate'] ]"
     )
+    account_mapping = (
+        "$[ dependencies.FabricTestCertificate.outputs"
+        "['fabricCertificate.account'] ]"
+    )
     for consumer in ("FabricE2E", "InternalCompat"):
         job = jobs[consumer]
         assert {fetch_certificate: ["FabricTestCertificate"]} in job["dependsOn"]
         assert "FabricTestCertificate" not in job["dependsOn"]
-        assert job["variables"][fetch_certificate] == {
-            "sempy-integration-certificate": mapping
-        }
         assert job["variables"]["${{ else }}"] == {"sempy-integration-certificate": ""}
         assert "sempy-integration-certificate" not in job["variables"]
-        # Without the certificate the Fabric tests fail, and that is a warning for now.
-        assert job["continueOnError"] is True
+    # Fabric E2E takes the account from the same fetch, so the pair always matches.
+    assert jobs["FabricE2E"]["variables"][fetch_certificate] == {
+        "sempy-integration-certificate": mapping,
+        "fabric-certificate-account": account_mapping,
+    }
+    assert jobs["InternalCompat"]["variables"][fetch_certificate] == {
+        "sempy-integration-certificate": mapping
+    }
+
+    # Without the fetch, Fabric E2E failures are warnings. With it, the job runs only
+    # after a successful fetch, and its failures fail the build.
+    fabric_e2e = jobs["FabricE2E"]
+    fetched, not_fetched = fabric_e2e[fetch_certificate], fabric_e2e["${{ else }}"]
+    assert "continueOnError" not in fabric_e2e
+    assert "continueOnError" not in fetched
+    assert not_fetched["continueOnError"] is True
+    gate = "eq(dependencies.FabricTestCertificate.outputs['fabricCertificate.available'], 'true')"
+    assert gate in fetched["condition"]
+    assert "fabricCertificate.available" not in not_fetched["condition"]
+
+    def _compact(condition):
+        return re.sub(r"\s+", "", condition)
+
+    assert _compact(fetched["condition"]) == _compact(not_fetched["condition"]).replace(
+        "'True'))", f"'True'),{_compact(gate)})"
+    )
+    # InternalCompat is advisory either way.
+    assert jobs["InternalCompat"]["continueOnError"] is True
     # Matrix variables override job variables, so only the Scala leg receives it.
     matrix = jobs["InternalCompat"]["strategy"]["matrix"]
     assert matrix["python"]["sempy-integration-certificate"] == ""
@@ -518,10 +552,13 @@ def test_fabric_certificate_lookup_derives_the_existing_secret_name(tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout == (
+    assert result.stdout.splitlines() == [
         "##vso[task.setvariable variable=certificate;"
-        "issecret=true;isoutput=true]test-pfx\n"
-    )
+        "issecret=true;isoutput=true]dGVzdC1wZng=",
+        "##vso[task.setvariable variable=account;"
+        "issecret=true;isoutput=true]test-admin@test-tenant.onmicrosoft.com",
+        "##vso[task.setvariable variable=available;isoutput=true]true",
+    ]
     assert "test-admin-test-tenant" not in result.stdout
     assert az_args.read_text().splitlines() == [
         "keyvault",
@@ -540,11 +577,27 @@ def test_fabric_certificate_lookup_derives_the_existing_secret_name(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="certificate retrieval requires Bash")
+def test_fabric_certificate_lookup_joins_a_wrapped_value(tmp_path):
+    # A logging command ends at a newline, so later lines would be printed unmasked.
+    result, _ = _run_fabric_certificate_script(
+        tmp_path,
+        "test-admin@test-tenant.onmicrosoft.com",
+        certificate="dGVz\r\n  dC1w\n\tZng=\n",
+    )
+
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert len(lines) == 3
+    assert lines[0].endswith("isoutput=true]dGVzdC1wZng=")
+    assert all(line.startswith("##vso[task.setvariable ") for line in lines)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="certificate retrieval requires Bash")
 @pytest.mark.parametrize(
     ("account", "certificate", "az_exit", "expected_error"),
     [
-        ("not-an-account", "test-pfx", 0, "must use the username@tenant format"),
-        ("test@test@tenant", "test-pfx", 0, "must use the username@tenant format"),
+        ("not-an-account", "dGVzdC1wZng=", 0, "must use the username@tenant format"),
+        ("test@test@tenant", "dGVzdC1wZng=", 0, "must use the username@tenant format"),
         (
             "test-admin@test-tenant.onmicrosoft.com",
             "",
@@ -553,7 +606,31 @@ def test_fabric_certificate_lookup_derives_the_existing_secret_name(tmp_path):
         ),
         (
             "test-admin@test-tenant.onmicrosoft.com",
+            " \r\n\t",
+            0,
+            "certificate was empty",
+        ),
+        (
+            "test-admin@test-tenant.onmicrosoft.com",
             "test-pfx",
+            0,
+            "isn't valid base64",
+        ),
+        (
+            "test-admin@test-tenant.onmicrosoft.com",
+            "dGVzdA===",
+            0,
+            "isn't valid base64",
+        ),
+        (
+            "test-admin@test-tenant.onmicrosoft.com",
+            "-----BEGIN CERTIFICATE-----\ndGVzdC1wZng=\n-----END CERTIFICATE-----",
+            0,
+            "isn't valid base64",
+        ),
+        (
+            "test-admin@test-tenant.onmicrosoft.com",
+            "dGVzdC1wZng=",
             17,
             None,
         ),
@@ -567,8 +644,11 @@ def test_fabric_certificate_lookup_fails_closed(
     )
 
     assert result.returncode != 0
+    assert result.stdout == ""
     if expected_error:
         assert expected_error in result.stderr
+    if certificate.strip():
+        assert certificate.strip() not in result.stderr
     if "@" not in account:
         assert not az_args.exists()
 
@@ -1064,7 +1144,18 @@ def test_every_sbt_running_job_waits_for_the_prewarm_cache():
         if isinstance(depends_on, str):
             depends_on = [depends_on]
         condition = job.get("condition")
-        gated_by_success = condition is None or "succeeded()" in condition
+        conditions = (
+            [condition]
+            if condition is not None
+            else [
+                branch["condition"]
+                for key, branch in job.items()
+                if key.startswith("${{")
+                and isinstance(branch, dict)
+                and "condition" in branch
+            ]
+        )
+        gated_by_success = all("succeeded()" in c for c in conditions)
         if runs_sbt and (
             not uses_cache
             or "BuildAndCacheSbt" not in depends_on

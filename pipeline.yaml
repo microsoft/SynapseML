@@ -296,8 +296,9 @@ jobs:
 # hosted-agent toolchain. Its condition is the union of theirs, and never forks.
 #
 # The run checks pool access before any job starts, so the job is included only
-# when fetchFabricCertificate is on. Until the pool admits this pipeline, a
-# failed fetch is a warning and the consumers run without the certificate.
+# when fetchFabricCertificate is on. A failed fetch is a warning. With the fetch
+# on, FabricE2E runs only if it produced a certificate, and FabricE2E failures
+# fail the build. InternalCompat stays advisory either way.
 - ${{ if eq(parameters.fetchFabricCertificate, true) }}:
   - job: FabricTestCertificate
     dependsOn: BuildAndCacheSbt
@@ -368,12 +369,25 @@ jobs:
                 --output tsv \
                 --only-show-errors
             )"
+            # A logging command ends at a newline, so a wrapped value would be
+            # truncated and its remaining lines printed. Join it into one line.
+            certificate_value="${certificate_value//[$' \t\r\n']/}"
             if [ -z "$certificate_value" ]; then
               echo "Fabric integration certificate was empty." >&2
               exit 1
             fi
+            base64_pattern='^[A-Za-z0-9+/]+={0,2}$'
+            if [[ ! "$certificate_value" =~ $base64_pattern ]]; then
+              echo "Fabric integration certificate isn't valid base64." >&2
+              exit 1
+            fi
             printf '##vso[task.setvariable variable=certificate;issecret=true;isoutput=true]%s\n' \
               "$certificate_value"
+            # FabricE2E reads the account from here too, so a rotation between
+            # jobs can't pair this certificate with a different account.
+            printf '##vso[task.setvariable variable=account;issecret=true;isoutput=true]%s\n' \
+              "$INTEGRATION_ACCOUNT"
+            echo '##vso[task.setvariable variable=available;isoutput=true]true'
         env:
           FABRIC_CERT_KEY_VAULT_NAME: $(fabric-cert-kv-name)
           INTEGRATION_ACCOUNT: $(sempy-integration-account)
@@ -384,17 +398,30 @@ jobs:
     - ${{ if eq(parameters.fetchFabricCertificate, true) }}:
       - FabricTestCertificate
   displayName: 'Fabric E2E'
-  condition: >-
-    and(
-      succeeded(),
-      eq(variables.runTests, 'True'),
-      eq('${{ parameters.testFabricE2E }}', true),
-      ne(dependencies.BuildAndCacheSbt.outputs['detectTestImpact.runFabricE2E'], 'false'),
-      ne(variables['System.PullRequest.IsFork'], 'True')
-    )
-  # The tests can't sign in to Fabric without the certificate. Report their failure
-  # as a warning until fetchFabricCertificate is on by default.
-  continueOnError: true
+  ${{ if eq(parameters.fetchFabricCertificate, true) }}:
+    # Skipped when the fetch didn't produce a certificate. When it runs, its
+    # failures fail the build.
+    condition: >-
+      and(
+        succeeded(),
+        eq(variables.runTests, 'True'),
+        eq('${{ parameters.testFabricE2E }}', true),
+        ne(dependencies.BuildAndCacheSbt.outputs['detectTestImpact.runFabricE2E'], 'false'),
+        ne(variables['System.PullRequest.IsFork'], 'True'),
+        eq(dependencies.FabricTestCertificate.outputs['fabricCertificate.available'], 'true')
+      )
+  ${{ else }}:
+    condition: >-
+      and(
+        succeeded(),
+        eq(variables.runTests, 'True'),
+        eq('${{ parameters.testFabricE2E }}', true),
+        ne(dependencies.BuildAndCacheSbt.outputs['detectTestImpact.runFabricE2E'], 'false'),
+        ne(variables['System.PullRequest.IsFork'], 'True')
+      )
+    # The tests can't sign in to Fabric without the certificate. Report their
+    # failure as a warning until fetchFabricCertificate is on by default.
+    continueOnError: true
   timeoutInMinutes: 120
   cancelTimeoutInMinutes: 5
   pool:
@@ -402,6 +429,7 @@ jobs:
   variables:
     ${{ if eq(parameters.fetchFabricCertificate, true) }}:
       sempy-integration-certificate: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.certificate'] ]
+      fabric-certificate-account: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.account'] ]
     ${{ else }}:
       sempy-integration-certificate: ''
   steps:
@@ -428,6 +456,9 @@ jobs:
         scriptType: bash
         inlineScript: |
           set -eo pipefail
+          if [ -z "${INTEGRATION_CERTIFICATE:-}" ]; then
+            echo "##vso[task.logissue type=warning]No Fabric test certificate is available, so the Fabric E2E tests will fail. Queue the run with fetchFabricCertificate to fetch it."
+          fi
           artifact_root='$(Build.ArtifactStagingDirectory)/fabric-e2e'
           mkdir -p "$artifact_root/test-reports"
           printf '%s\n' \
@@ -452,7 +483,12 @@ jobs:
           exit "$cleanup_exit_code"
       env:
         INTEGRATION_ENV: $(sempy-integration-region)
-        INTEGRATION_ACCOUNT: $(sempy-integration-account)
+        ${{ if eq(parameters.fetchFabricCertificate, true) }}:
+          INTEGRATION_ACCOUNT: $(fabric-certificate-account)
+        ${{ else }}:
+          INTEGRATION_ACCOUNT: $(sempy-integration-account)
+        # Keep this set even when empty. If it's unset, FabricTokenProvider
+        # tries a password sign-in for the shared test account instead.
         INTEGRATION_CERTIFICATE: $(sempy-integration-certificate)
         INTEGRATION_WORKSPACE_PREFIX: $(sempy-integration-workspace-prefix)
     - task: AzureCLI@2
@@ -477,7 +513,10 @@ jobs:
           exit "$sbt_exit_code"
       env:
         INTEGRATION_ENV: $(sempy-integration-region)
-        INTEGRATION_ACCOUNT: $(sempy-integration-account)
+        ${{ if eq(parameters.fetchFabricCertificate, true) }}:
+          INTEGRATION_ACCOUNT: $(fabric-certificate-account)
+        ${{ else }}:
+          INTEGRATION_ACCOUNT: $(sempy-integration-account)
         INTEGRATION_CERTIFICATE: $(sempy-integration-certificate)
         INTEGRATION_WORKSPACE_PREFIX: $(sempy-integration-workspace-prefix)
     - bash: |

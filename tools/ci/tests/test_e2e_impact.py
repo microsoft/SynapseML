@@ -383,12 +383,23 @@ def test_pipeline_gates_only_audited_families_and_keeps_full_schedule():
     }
     assert set(job_suites.values()) == ALL_SUITES
     for job, suite in job_suites.items():
-        condition = jobs[job]["condition"]
-        assert (
-            "ne(dependencies.BuildAndCacheSbt.outputs"
-            f"['detectTestImpact.{OUTPUTS[suite]}'], 'false')"
-        ) in condition
-        assert "succeeded()" in condition
+        # A job whose condition depends on a template parameter keeps one per branch.
+        conditions = (
+            [jobs[job]["condition"]]
+            if "condition" in jobs[job]
+            else [
+                branch["condition"]
+                for key, branch in jobs[job].items()
+                if key.startswith("${{") and isinstance(branch, dict)
+            ]
+        )
+        assert conditions
+        for condition in conditions:
+            assert (
+                "ne(dependencies.BuildAndCacheSbt.outputs"
+                f"['detectTestImpact.{OUTPUTS[suite]}'], 'false')"
+            ) in condition
+            assert "succeeded()" in condition
         depends_on = jobs[job]["dependsOn"]
         if isinstance(depends_on, str):
             depends_on = [depends_on]
