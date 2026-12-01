@@ -105,10 +105,6 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
 
   private def configured(param: ServiceParam[_]): Boolean = get(param).orElse(getDefault(param)).isDefined
 
-  private def sameColumnName(left: String,
-                             right: String,
-                             resolver: ColumnResolver): Boolean = resolver(left, right)
-
   private def validateConfiguration(resolver: ColumnResolver): Unit = {
     require(isSet(url), "Content Understanding requires an explicit endpoint. Call setEndpoint(resourceRoot).")
     validateEndpoint(getUrl)
@@ -122,7 +118,7 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
       "concurrentTimeout is not supported; maxOperationDuration bounds each operation, " +
         "excluding opted-in analysis 429 retries.")
     require(Option(getOutputCol).exists(_.nonEmpty) && Option(getErrorCol).exists(_.nonEmpty) &&
-      !sameColumnName(getOutputCol, getErrorCol, resolver),
+      !resolver(getOutputCol, getErrorCol),
       "outputCol and errorCol must be nonempty and distinct.")
   }
 
@@ -410,8 +406,8 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
   private def buildInternalTransformer(schema: StructType, resolver: ColumnResolver): PipelineModel = {
     val snapshot = copy(ParamMap.empty)
     snapshot.validateInputSchema(schema, resolver)
-    require(!schema.fieldNames.exists(name => snapshot.sameColumnName(name, snapshot.getOutputCol, resolver)) &&
-      !schema.fieldNames.exists(name => snapshot.sameColumnName(name, snapshot.getErrorCol, resolver)),
+    require(!schema.fieldNames.exists(name => resolver(name, snapshot.getOutputCol)) &&
+      !schema.fieldNames.exists(name => resolver(name, snapshot.getErrorCol)),
       "outputCol and errorCol must not overwrite input columns.")
     val reserved = schema.fieldNames.toSet ++ Set(snapshot.getOutputCol, snapshot.getErrorCol)
     val inputColumn = ContentUnderstanding.internalColumnName("contentUnderstandingInput", reserved)
