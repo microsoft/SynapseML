@@ -60,6 +60,8 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
 
   def this() = this(Identifiable.randomUID("ContentUnderstanding"))
 
+  override private[ml] def internalServiceType: String = "contentunderstanding"
+
   override def urlPath: String = AnalyzersPath.stripPrefix("/")
 
   override def setEndpoint(value: String): this.type = setUrl(endpointUrl(value))
