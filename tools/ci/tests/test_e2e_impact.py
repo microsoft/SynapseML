@@ -371,7 +371,11 @@ def test_cli_emits_exact_complete_output_contract(make_pr, reason):
 
 def test_pipeline_gates_only_audited_families_and_keeps_full_schedule():
     pipeline = yaml.safe_load((ROOT / "pipeline.yaml").read_text())
-    jobs = {job["job"]: job for job in pipeline["jobs"] if "job" in job}
+    jobs = {}
+    for entry in pipeline["jobs"]:
+        # A conditionally included job sits one level down, under its expression key.
+        group = [entry] if "job" in entry else next(iter(entry.values()))
+        jobs.update((job["job"], job) for job in group)
     job_suites = {
         "DatabricksCPUE2E": "databricks_cpu",
         "DatabricksGPUE2E": "databricks_gpu",
@@ -379,14 +383,34 @@ def test_pipeline_gates_only_audited_families_and_keeps_full_schedule():
     }
     assert set(job_suites.values()) == ALL_SUITES
     for job, suite in job_suites.items():
-        condition = jobs[job]["condition"]
-        assert (
-            "ne(dependencies.BuildAndCacheSbt.outputs"
-            f"['detectTestImpact.{OUTPUTS[suite]}'], 'false')"
-        ) in condition
-        assert "succeeded()" in condition
-        assert jobs[job]["dependsOn"] == "BuildAndCacheSbt"
-    for job in set(jobs) - set(job_suites):
+        # A job whose condition depends on a template parameter keeps one per branch.
+        conditions = (
+            [jobs[job]["condition"]]
+            if "condition" in jobs[job]
+            else [
+                branch["condition"]
+                for key, branch in jobs[job].items()
+                if key.startswith("${{") and isinstance(branch, dict)
+            ]
+        )
+        assert conditions
+        for condition in conditions:
+            assert (
+                "ne(dependencies.BuildAndCacheSbt.outputs"
+                f"['detectTestImpact.{OUTPUTS[suite]}'], 'false')"
+            ) in condition
+            assert "succeeded()" in condition
+        depends_on = jobs[job]["dependsOn"]
+        if isinstance(depends_on, str):
+            depends_on = [depends_on]
+        assert "BuildAndCacheSbt" in depends_on
+    # The certificate job exists only to serve the Fabric family, so it shares its gate.
+    certificate_condition = jobs["FabricTestCertificate"]["condition"]
+    assert (
+        "ne(dependencies.BuildAndCacheSbt.outputs"
+        f"['detectTestImpact.{OUTPUTS['fabric']}'], 'false')"
+    ) in certificate_condition
+    for job in set(jobs) - set(job_suites) - {"FabricTestCertificate"}:
         assert "detectTestImpact" not in jobs[job].get("condition", "")
     prewarm = jobs["BuildAndCacheSbt"]["steps"]
     assert prewarm[0]["fetchDepth"] >= 2
