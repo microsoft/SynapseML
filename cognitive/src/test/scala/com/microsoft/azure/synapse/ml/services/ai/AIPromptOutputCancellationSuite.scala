@@ -67,7 +67,7 @@ class AIPromptOutputCancellationSuite extends AIPromptOutputTestBase {
         val holder = pool.submit(new Callable[Unit] {
           override def call(): Unit = {
             assert(startHolder.await(120, TimeUnit.SECONDS))
-            AIPromptLocalTransaction(AIPromptDelta.qualify(session, root)) {
+            AIPromptDelta.localTransaction(AIPromptDelta.qualify(session, root)) {
               holding.countDown()
               assert(release.await(120, TimeUnit.SECONDS))
             }
@@ -124,7 +124,7 @@ class AIPromptOutputCancellationSuite extends AIPromptOutputTestBase {
     val pool = Executors.newFixedThreadPool(2)
     try {
       val holder = pool.submit(new Callable[Unit] {
-        override def call(): Unit = AIPromptLocalTransaction(root.toUri.toString) {
+        override def call(): Unit = AIPromptDelta.localTransaction(root.toUri.toString) {
           holding.countDown()
           assert(release.await(30, TimeUnit.SECONDS))
         }
@@ -134,7 +134,7 @@ class AIPromptOutputCancellationSuite extends AIPromptOutputTestBase {
         override def call(): Boolean = {
           caller.set(Thread.currentThread())
           try {
-            AIPromptLocalTransaction(root.toUri.toString) { entered.set(true) }
+            AIPromptDelta.localTransaction(root.toUri.toString) { entered.set(true) }
             false
           } catch {
             case _: InterruptedException => Thread.currentThread().isInterrupted
@@ -151,7 +151,7 @@ class AIPromptOutputCancellationSuite extends AIPromptOutputTestBase {
       assert(!entered.get())
       release.countDown()
       holder.get(10, TimeUnit.SECONDS)
-      assert(AIPromptLocalTransaction(root.toUri.toString) { 3 } == 3)
+      assert(AIPromptDelta.localTransaction(root.toUri.toString) { 3 } == 3)
     } finally {
       release.countDown()
       pool.shutdownNow()

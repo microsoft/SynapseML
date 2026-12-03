@@ -4,6 +4,7 @@
 package com.microsoft.azure.synapse.ml.services.ai
 
 import com.microsoft.azure.synapse.ml.io.http.HTTPTransformer
+import com.microsoft.azure.synapse.ml.services.durable.DurableLocalTransaction
 import org.apache.spark.sql.{DataFrame, Dataset, Encoders}
 import org.scalatest.concurrent.Eventually._
 import org.scalatest.time.{Seconds, Span}
@@ -35,7 +36,7 @@ private[ai] object AIPromptStorageProcess {
 
   def main(args: Array[String]): Unit = args match {
     case Array("hold-control", path, _, _, markerPath, gatePath) =>
-      AIPromptLocalTransaction(new File(path).toURI.toString) {
+      AIPromptDelta.localTransaction(new File(path).toURI.toString) {
         mark(new File(markerPath))
         awaitGate(new File(gatePath))
       }
@@ -329,7 +330,7 @@ class AIPromptStorageProcessSuite extends AIPromptOutputTestBase {
         })
         eventually(timeout(Span(60, Seconds))) {
           val stack = Option(caller.get()).toSeq.flatMap(_.getStackTrace)
-          assert(stack.exists(_.getClassName == AIPromptLocalTransaction.getClass.getName))
+          assert(stack.exists(_.getClassName == DurableLocalTransaction.getClass.getName))
           assert(stack.exists(frame =>
             (frame.getClassName == "sun.nio.ch.FileChannelImpl" && frame.getMethodName == "lock") ||
               (frame.getClassName == "java.lang.Thread" && frame.getMethodName == "sleep")))
