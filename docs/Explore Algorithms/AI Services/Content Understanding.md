@@ -23,8 +23,9 @@ than interpreting them or imposing a field schema.
 
 This contribution includes `analyze`, `submit`, and `poll`, plus explicit
 driver-side `createAnalyzer` and `getAnalyzer` calls. Analyzer management is never
-an implicit part of `transform`. It does not include a durable operation journal,
-automatic job restart, Fabric-managed authentication or billing, runtime
+an implicit part of `transform`. On Fabric, analysis can also use the workspace's
+managed endpoint and identity; see [Keyless analysis on Fabric](#keyless-analysis-on-fabric).
+It does not include a durable operation journal, automatic job restart, runtime
 packaging, or the Fabric LLM/backend integration. Those are separate workstreams.
 Existing native options and raw-result preservation support service evolution;
 new endpoints or incompatible request contracts may still require connector
@@ -122,8 +123,8 @@ key = notebookutils.credentials.getSecret(
 Explicit Entra authentication is available through `setAADToken` or
 `setAADTokenCol`. Acquire a token for
 `https://cognitiveservices.azure.com/.default` with an identity authorized on
-your CU resource. The connector does not refresh tokens, provision identities,
-or borrow Fabric or global OpenAI credentials.
+your CU resource. The connector does not refresh explicit tokens, provision
+identities, or borrow global OpenAI credentials.
 
 To set the endpoint, key, analyzer, and other request settings once per session,
 use the `content_understanding` scope in
@@ -182,6 +183,33 @@ loaded.setSubscriptionKey(key)
 
 Scalar document URLs may themselves contain SAS tokens; saved input data,
 URLs, and CU result content also require appropriate access controls.
+
+### Keyless analysis on Fabric
+
+In a Fabric notebook, a stage with no endpoint and no credentials uses the
+workspace's managed Content Understanding endpoint and the notebook's identity.
+If the service rejects the workload token with a 401, the connector refreshes it
+once and resends the request. An endpoint on the stage or in the
+`content_understanding` AI defaults scope switches to your own resource, and the
+workload token is never sent there.
+
+Credentials need an explicit endpoint, so none is sent to the workspace route.
+Without an endpoint, a key, token, custom authorization header, or credential
+header on the stage fails before any request is sent. A row whose
+`customHeaders` column carries a credential fails with `InvalidInput`, and the
+other rows still run. If the connector can't get a workload token, the row
+reports `FabricAuthenticationError` and nothing is sent. Poll mode keeps the
+supplied handle, so you can poll again later.
+
+A saved stage without an endpoint uses the workspace route of the notebook that
+loads it, so you can load it in another workspace. An endpoint set on the stage
+is saved with it.
+
+The managed endpoint supports analysis and polling but not `createAnalyzer` or
+`getAnalyzer`, so use a prebuilt analyzer such as `prebuilt-read`. Availability
+depends on your capacity and region. The
+[Fabric quickstart](../Quickstart%20-%20Content%20Understanding%20in%20Fabric)
+walks through a run that saves its operation handles.
 
 ## Native request options
 

@@ -48,6 +48,7 @@ class SynapseTestCleanup extends TestBase {
 object SynapseTests {
   private[nbtest] val ExcludedNotebooks: Set[String] = Set(
     "QuickstartAzureContentUnderstandinginSpark", // Requires user-supplied CU resource/storage
+    "QuickstartContentUnderstandinginFabric", // Requires a Fabric runtime with managed CU
     "Finetune", // Excluded by design task 1829306
     "GPU",
     "PhiModel",

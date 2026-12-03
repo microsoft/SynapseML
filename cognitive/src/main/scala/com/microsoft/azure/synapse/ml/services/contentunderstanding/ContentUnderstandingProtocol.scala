@@ -101,7 +101,8 @@ private[contentunderstanding] object ContentUnderstandingProtocol {
                       sharedModels: Boolean,
                       scalarAuthFingerprints: Set[String] = Set.empty,
                       allAuthScalar: Boolean = false,
-                      retryThrottledRequests: Boolean = false) {
+                      retryThrottledRequests: Boolean = false,
+                      fabricAuth: Option[FabricAuth] = None) {
     def requestConfig: RequestConfig = RequestConfig.custom()
       .setConnectTimeout(timeoutMs)
       .setConnectionRequestTimeout(timeoutMs)
@@ -211,7 +212,10 @@ private[contentunderstanding] object ContentUnderstandingProtocol {
   def validateEndpoint(value: String): URI = {
     val uri = parseUri(value, "url")
     validateAuthority(uri)
-    require(uri.getRawPath == AnalyzersPath && Option(uri.getRawQuery).isEmpty,
+    // A BYO resource serves CU at its root; Fabric serves it under a workspace gateway path.
+    val prefix = uri.getRawPath.stripSuffix(AnalyzersPath)
+    require(uri.getRawPath == prefix + AnalyzersPath && Option(uri.getRawQuery).isEmpty &&
+      (prefix.isEmpty || prefix.startsWith("/") && prefix.split("/", -1).drop(1).forall(safeSegment)),
       "url must end with /contentunderstanding/analyzers and have no query. Use setEndpoint(resourceRoot).")
     uri
   }
@@ -230,7 +234,8 @@ private[contentunderstanding] object ContentUnderstandingProtocol {
     val uri = parseUri(location, "operationLocation")
     validateAuthority(uri)
     require(sameOrigin(root, uri), "operationLocation must use the configured endpoint's scheme, host, and port.")
-    val prefix = analyzer.map(id => s"$AnalyzersPath/$id/operations/").getOrElse(ResultsPath)
+    val prefix = root.getRawPath.stripSuffix(AnalyzersPath) +
+      analyzer.map(id => s"$AnalyzersPath/$id/operations/").getOrElse(ResultsPath)
     val path = uri.getRawPath
     require(path.startsWith(prefix) && safeSegment(path.substring(prefix.length)),
       "operationLocation must identify one operation in the expected Content Understanding result path.")
@@ -330,7 +335,10 @@ private[contentunderstanding] object ContentUnderstandingProtocol {
         WireResponse(0, "", None, None, Some(timeoutError),
           transportFailure = true, notSent = true, expiredBeforeDispatch = true)
       } else {
-        blocking { exchangeBeforeDeadline(client, settings, data, budget, !analysis && method == "GET") }
+        blocking {
+          ContentUnderstandingFabricAuth.exchange(settings.fabricAuth, data, budget)(
+            exchangeBeforeDeadline(client, settings, _, budget, !analysis && method == "GET"))
+        }
       }
     } (_.throttled(method), _.retryAfter)
     if (retryEnabled && raw.throttled(method) && context.submissionStopped(method)) {

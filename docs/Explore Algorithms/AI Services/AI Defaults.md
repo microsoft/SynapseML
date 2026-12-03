@@ -220,9 +220,12 @@ aliases to Foundry deployment names. The defaults API neither provisions
 analyzers nor changes Foundry resource defaults. Preview-only options retain
 Content Understanding's normal API-version checks.
 
-Content Understanding requires an explicit Foundry endpoint and credentials in
-every environment, including Fabric. It does not discover a managed Fabric
-endpoint or identity.
+On Fabric, leave the `content_understanding` endpoint and key unset to use the
+workspace's managed Content Understanding endpoint and identity. Setting an
+endpoint in this scope or on the stage switches to your own resource.
+Credentials need that endpoint. Without one, a key, token, or credential header
+on the stage fails before any request is sent, and a row that carries a
+credential fails with `InvalidInput`.
 
 To clear settings:
 

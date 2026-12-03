@@ -33,17 +33,19 @@ class DatabricksUtilitiesSuite extends AnyFunSuite {
     assert(SynapseTests.selectNotebooks(examples).toSeq == Seq(examples.last))
   }
 
-  test("Exclude the interactive Content Understanding notebook from unattended CPU and Synapse runs") {
-    val notebookName = "Quickstart - Azure Content Understanding in Spark.ipynb"
-    val notebook = DatabricksUtilities.NotebookFiles.find(_.getName == notebookName).get
-    assert(!DatabricksUtilities.CPUNotebooks.exists(_.getName == notebookName))
-    assert((0 until DatabricksUtilities.NumCPUPartitions).forall { index =>
-      !DatabricksUtilities.cpuNotebookPartition(index).exists(_.getName == notebookName)
-    })
-    val docsDir = new File(BuildInfo.baseDirectory.getParent, "docs").getCanonicalFile
-    val generated = SharedNotebookE2ETestUtilities.generatedNotebookName(docsDir, notebook)
-      .replace(".ipynb", ".py")
-    assert(!SynapseTests.includeNotebook(new File(generated)))
+  test("Exclude CU notebooks that need a CU resource or Fabric from unattended CPU and Synapse runs") {
+    Seq("Quickstart - Azure Content Understanding in Spark.ipynb",
+      "Quickstart - Content Understanding in Fabric.ipynb").foreach { notebookName =>
+      val notebook = DatabricksUtilities.NotebookFiles.find(_.getName == notebookName).get
+      assert(!DatabricksUtilities.CPUNotebooks.exists(_.getName == notebookName))
+      assert((0 until DatabricksUtilities.NumCPUPartitions).forall { index =>
+        !DatabricksUtilities.cpuNotebookPartition(index).exists(_.getName == notebookName)
+      })
+      val docsDir = new File(BuildInfo.baseDirectory.getParent, "docs").getCanonicalFile
+      val generated = SharedNotebookE2ETestUtilities.generatedNotebookName(docsDir, notebook)
+        .replace(".ipynb", ".py")
+      assert(!SynapseTests.includeNotebook(new File(generated)))
+    }
     assert(SynapseTests.includeNotebook(new File("RegularNotebook.py")))
   }
 
