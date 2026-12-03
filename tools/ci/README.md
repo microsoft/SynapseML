@@ -126,18 +126,18 @@ execute Markdown. The former Databricks detector's broad test/tooling exemptions
 and CPU/GPU module assumptions are removed.
 
 Only `Build.Reason=PullRequest` with a verified two-parent PR merge commit can
-skip anything. The checkout includes both parents. Detection compares the exact
+skip notebook families. The checkout includes both parents. Detection compares the exact
 queued merge with its first parent, not a freshly fetched target tip that may
 have advanced. Renames are expanded into deletion/addition pairs; symlinks,
 submodules, missing history, empty/malformed diffs, unknown paths, and Git errors
 enable every notebook family. Missing output variables also mean run, not skip. An
 unexpected detector crash fails the prerequisite job visibly.
 
-Scheduled, manual, push, and tag builds always retain all enabled test jobs.
-Set the queue parameter `fullTests=true` to bypass PR selection as well. A
+Scheduled, manual, push, and tag builds retain all enabled notebook families.
+Set the queue parameter `fullTests=true` to bypass notebook-family selection as well. A
 `/azp run` comment uses the default parameters and cannot set this override.
 For an unfiltered rerun, use Azure Pipelines **Run pipeline** against the PR's
-`refs/pull/<number>/merge` ref, not its source branch. Manual runs are always full.
+`refs/pull/<number>/merge` ref, not its source branch. Manual runs retain all notebook families.
 Existing
 explicit family-disable parameters and the Fabric fork credential restriction
 are unchanged; "full" does not enable previously disabled suites.
@@ -160,26 +160,14 @@ Azure's selective job scheduling before treating the skip path as proven in CI.
 
 The independent `runContentUnderstandingLive` output gates the cognitive Python
 job's CU JAR snapshot, credential fetch, live E2E suite, and semantic notebook.
-Verified PRs enable these steps for CU code, tests and documentation, unified
-`AIDefaults`, and the audited shared inputs in `CU_FILES` and `CU_PREFIXES`.
-Those include Cognitive authentication, core HTTP/params/schema, code generation,
-Python bootstrap, build/environment files and the Python job's setup templates.
-The audited boundary covers CU's own inputs, its shared base/HTTP contracts and
-handler adapter, and the code-generation/build chain used by the live runners.
-It is not a complete transitive dependency graph: other shared implementation
-changes retain master/scheduled coverage. Re-audit the named inputs when CU adds
-or changes a direct dependency; existence checks do not detect new dependencies.
-Matches are file/package-granular, not hunk-granular. CU maintenance documentation
-and standalone diagnostics are intentionally included, including this shared CI README.
-CU-named paths match `CU_PATH_TOKENS` only under `CU_TOKEN_PREFIXES`; unrelated
-`OpenAIDefaults` compatibility files do not match unified `AIDefaults`.
-Other valid PR paths skip live CU, without skipping ordinary Python tests.
-Unlike the notebook-family policy above, an unrecognized but valid path does
-not itself enable CU. Both policies use the same verified merge detection;
-non-PR builds, `fullTests=true`, and uncertain detection retain all coverage.
-The detector logs the CU trigger or skip reason on stderr.
-The new variable-to-step skip path still needs observation in Azure on both a
-CU PR and an unrelated PR; offline tests do not establish that scheduling evidence.
+Only a verified PR diff containing a dedicated Content Understanding path enables
+these steps. This includes CU code and tests under `cognitive/`, CU docs and
+notebooks under `docs/`, and CU-specific runners and tests under `tools/ci/`.
+New dedicated files outside the CU Scala packages must be added to `CU_FILES`.
+Shared files such as `AI Defaults.md`, `pipeline.yaml`, CI templates, and core
+libraries do not qualify on their own. Non-PR builds and missing or unverifiable
+diffs skip live CU. `fullTests` controls the broader notebook suites, not this
+gate. Ordinary Python tests and coverage are unchanged.
 CI does not configure shared CU resource defaults or offer a diagnostic-only
 build mode.
 

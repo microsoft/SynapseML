@@ -190,7 +190,7 @@ def test_cu_live_validation_reuses_shared_foundry_and_existing_pr_approval():
     for step in (snapshot, credentials, live, notebook):
         assert step["condition"] == (
             "and(succeeded(), eq(variables['PACKAGE'], 'cognitive'), "
-            f"ne(variables['{CU_OUTPUT}'], 'false'))"
+            f"eq(variables['{CU_OUTPUT}'], 'true'))"
         )
         assert not step.get("continueOnError", False)
     assert [

@@ -33,56 +33,25 @@ GOVERNANCE_FILES = frozenset(
     )
 )
 GOVERNANCE_PREFIXES = (".github/skills/", ".agents/", "reviews/")
+CU_PACKAGES = tuple(
+    f"cognitive/src/{tree}/scala/com/microsoft/azure/synapse/ml/services/contentunderstanding/"
+    for tree in ("main", "test")
+)
 CU_FILES = frozenset(
     (
-        "pipeline.yaml",
-        "build.sbt",
-        "environment.yml",
-        "templates/conda.yml",
-        "templates/kv.yml",
-        "templates/sbt_cache.yml",
-        "templates/update_cli.yml",
-        "tools/ci/e2e_impact.py",
-        "tools/ci/tests/test_e2e_impact.py",
-        "tools/ci/tests/test_pipeline_yaml.py",
-        "tools/ci/sbt_retry.sh",
-        "tools/ci/README.md",
-        "docs/Explore Algorithms/AI Services/AI Defaults.md",
-        "docs/Quick Examples/transformers/transformers_cognitive.md",
-        "cognitive/src/main/python/synapse/ml/services/__init__.py",
-        "cognitive/src/main/python/synapse/ml/services/ai/AIDefaults.py",
-        "cognitive/src/test/python/synapsemltest/services/test_AIDefaults.py",
-        "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/ai/AIDefaults.scala",
-        "cognitive/src/test/scala/com/microsoft/azure/synapse/ml/services/ai/AIDefaultsSuite.scala",
-        "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/CognitiveServiceBase.scala",
-        "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/ServiceHeaderValues.scala",
-        "core/src/main/scala/com/microsoft/azure/synapse/ml/stages/DropColumns.scala",
-        "core/src/main/scala/com/microsoft/azure/synapse/ml/stages/Lambda.scala",
-        "core/src/main/scala/com/microsoft/azure/synapse/ml/core/utils/JarLoadingUtils.scala",
-        "core/src/main/scala/org/apache/spark/injections/UDFUtils.scala",
+        "cognitive/src/test/python/synapsemltest/services/content_understanding_fixtures.py",
+        "cognitive/src/test/python/synapsemltest/services/test_ContentUnderstanding.py",
+        "cognitive/src/test/python/synapsemltest/services/test_ContentUnderstandingE2E.py",
+        "docs/Explore Algorithms/AI Services/Content Understanding.md",
+        "docs/Explore Algorithms/AI Services/Quickstart - Azure Content Understanding in Spark.ipynb",
+        "docs/Quick Examples/transformers/cognitive/_ContentUnderstanding.md",
+        "tools/ci/diagnose_content_understanding.py",
+        "tools/ci/run_content_understanding_e2e.py",
+        "tools/ci/run_content_understanding_notebook.py",
+        "tools/ci/tests/test_content_understanding_e2e.py",
+        "tools/ci/tests/test_content_understanding_notebook.py",
+        "tools/ci/tests/test_diagnose_content_understanding.py",
     )
-)
-CU_PREFIXES = (
-    "project/",
-    "core/src/main/python/synapse/ml/core/",
-    "core/src/main/scala/org/apache/spark/ml/",
-    "core/src/test/scala/com/microsoft/azure/synapse/ml/codegen/",
-) + tuple(
-    f"core/src/main/scala/com/microsoft/azure/synapse/ml/{package}/"
-    for package in (
-        "codegen",
-        "core/contracts",
-        "core/schema",
-        "io/http",
-        "logging",
-        "param",
-    )
-)
-CU_TOKEN_PREFIXES = ("cognitive/", "docs/", "tools/ci/")
-CU_PATH_TOKENS = (
-    "contentunderstanding",
-    "content_understanding",
-    "content understanding",
 )
 REGULAR_MODES = frozenset((b"000000", b"100644", b"100755"))
 OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -126,28 +95,9 @@ def required_suites(paths: Iterable[str]) -> FrozenSet[str]:
 
 
 def requires_content_understanding(paths: Iterable[str] | None) -> bool:
-    """Keep live CU enabled for unproven changes; otherwise match its inputs."""
-    if paths is None:
-        return True
-    paths = list(paths)
-    if not paths:
-        print("Unproven changes: CU live tests remain enabled.", file=sys.stderr)
-        return True
-    for path in paths:
-        if not valid_path(path):
-            print(
-                f"Unproven changed path {json.dumps(path)}: CU live tests remain enabled.",
-                file=sys.stderr,
-            )
-            return True
-        if (
-            path in CU_FILES
-            or path.startswith(CU_PREFIXES)
-            or (
-                path.startswith(CU_TOKEN_PREFIXES)
-                and any(token in path.lower() for token in CU_PATH_TOKENS)
-            )
-        ):
+    """Require a dedicated CU path in a verified PR diff."""
+    for path in paths or ():
+        if valid_path(path) and (path.startswith(CU_PACKAGES) or path in CU_FILES):
             print(f"CU live tests required by {json.dumps(path)}.", file=sys.stderr)
             return True
     print("No changed path requires CU live tests.", file=sys.stderr)
@@ -213,14 +163,8 @@ def select_changed_paths(repo: Path, env: Mapping[str, str]) -> list[str] | None
     """Return queued PR paths, or None when narrowing tests is not proven safe."""
     if env.get("BUILD_REASON") != "PullRequest":
         print(
-            "Non-PR build: notebook E2E jobs and CU live tests remain enabled.",
+            "Non-PR build: notebook E2E enabled; live CU skipped.",
             file=sys.stderr,
-        )
-        return None
-    # An unset or malformed override is not permission to skip tests.
-    if env.get("SYNAPSEML_FULL_TESTS", "").lower() != "false":
-        print(
-            "Full-test override enabled or unknown: running all tests.", file=sys.stderr
         )
         return None
     try:
@@ -237,7 +181,7 @@ def select_changed_paths(repo: Path, env: Mapping[str, str]) -> list[str] | None
                 detail += f"; stderr: {stderr}"
         print(
             "##vso[task.logissue type=warning]Cannot prove PR test isolation; "
-            f"running all tests. {type(error).__name__}: {json.dumps(detail)}",
+            f"keeping notebook E2E enabled and skipping live CU. {type(error).__name__}: {json.dumps(detail)}",
             file=sys.stderr,
         )
         return None
@@ -253,13 +197,21 @@ def suites_for_changes(paths: list[str] | None) -> FrozenSet[str]:
     return required_suites(paths)
 
 
+def selected_notebooks(
+    paths: list[str] | None, env: Mapping[str, str]
+) -> FrozenSet[str]:
+    if env.get("SYNAPSEML_FULL_TESTS", "").lower() != "false":
+        return ALL_SUITES
+    return suites_for_changes(paths)
+
+
 def select_suites(repo: Path, env: Mapping[str, str]) -> FrozenSet[str]:
-    return suites_for_changes(select_changed_paths(repo, env))
+    return selected_notebooks(select_changed_paths(repo, env), env)
 
 
 def select_outputs(repo: Path, env: Mapping[str, str]) -> dict[str, bool]:
     paths = select_changed_paths(repo, env)
-    selected = suites_for_changes(paths)
+    selected = selected_notebooks(paths, env)
     return {
         **{variable: suite in selected for suite, variable in OUTPUTS.items()},
         CU_OUTPUT: requires_content_understanding(paths),

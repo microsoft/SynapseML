@@ -733,11 +733,10 @@ that setup; the tests do not create accounts, deploy models, or change shared
 model defaults. The build identity needs permission to read the named vault
 secret.
 
-For PR builds whose queued merge the detector can verify, the live suite and
-semantic notebook run only when
-`tools/ci/e2e_impact.py` detects CU inputs or their audited shared dependencies.
-Unrelated PRs retain ordinary Python tests but skip live CU. Non-PR builds,
-`fullTests=true`, and uncertain detection retain live CU coverage; see
+The live suite and semantic notebook run only when a verified PR diff changes
+CU-specific code, tests, docs, or notebooks. Shared-file changes alone, non-PR
+builds, and unverifiable diffs do not enable live CU. `fullTests` does not
+override this gate. Ordinary Python tests are unaffected; see
 the [CI selection rules](https://github.com/microsoft/SynapseML/blob/master/tools/ci/README.md#content-understanding-live-test-selection).
 
 The live step runs only in the cognitive lane, after the ordinary Python tests

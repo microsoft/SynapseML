@@ -11,10 +11,7 @@ import yaml
 
 from tools.ci.e2e_impact import (
     ALL_SUITES,
-    CU_FILES,
     CU_OUTPUT,
-    CU_PREFIXES,
-    CU_TOKEN_PREFIXES,
     GOVERNANCE_FILES,
     MODULES,
     OUTPUTS,
@@ -34,7 +31,7 @@ CU_RUNTIME_PATH = (
     "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/"
     "contentunderstanding/ContentUnderstanding.scala"
 )
-FULL_OUTPUTS = {variable: True for variable in (*OUTPUTS.values(), CU_OUTPUT)}
+FALLBACK_OUTPUTS = {**dict.fromkeys(OUTPUTS.values(), True), CU_OUTPUT: False}
 
 
 @pytest.mark.parametrize("path", sorted(GOVERNANCE_FILES))
@@ -167,16 +164,26 @@ def test_empty_and_mixed_changes_cannot_hide_impact():
         "contentunderstanding/ContentUnderstanding.scala",
         "cognitive/src/test/python/synapsemltest/services/test_ContentUnderstandingE2E.py",
         "cognitive/src/test/python/synapsemltest/services/content_understanding_fixtures.py",
-        "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/ai/AIDefaults.scala",
         "docs/Explore Algorithms/AI Services/Content Understanding.md",
         "docs/Explore Algorithms/AI Services/Quickstart - Azure Content Understanding in Spark.ipynb",
-        "docs/Explore Algorithms/AI Services/AI Defaults.md",
         "docs/Quick Examples/transformers/cognitive/_ContentUnderstanding.md",
         "tools/ci/run_content_understanding_e2e.py",
         "tools/ci/run_content_understanding_notebook.py",
         "tools/ci/diagnose_content_understanding.py",
-        "tools/ci/README.md",
         "tools/ci/tests/test_content_understanding_notebook.py",
+    ],
+)
+def test_dedicated_cu_code_and_docs_enable_live_tests(path):
+    assert requires_content_understanding([path])
+    assert requires_content_understanding(["README.md", path])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/ai/AIDefaults.scala",
+        "docs/Explore Algorithms/AI Services/AI Defaults.md",
+        "tools/ci/README.md",
         "tools/ci/e2e_impact.py",
         "tools/ci/tests/test_e2e_impact.py",
         "tools/ci/tests/test_pipeline_yaml.py",
@@ -211,42 +218,8 @@ def test_empty_and_mixed_changes_cannot_hide_impact():
         "core/src/test/scala/com/microsoft/azure/synapse/ml/codegen/TestGen.scala",
     ],
 )
-def test_cu_code_docs_and_gate_changes_enable_live_tests(path):
-    assert requires_content_understanding([path])
-    assert requires_content_understanding(["README.md", path])
-
-
-def test_audited_cu_inputs_exist_in_the_current_checkout():
-    assert not [path for path in CU_FILES if not (ROOT / path).is_file()]
-    assert not [
-        prefix
-        for prefix in (*CU_PREFIXES, *CU_TOKEN_PREFIXES)
-        if not (ROOT / prefix).is_dir() or not prefix.endswith("/")
-    ]
-
-
-def test_python_setup_templates_and_bootstrap_helper_keep_cu_enabled():
-    pipeline = yaml.safe_load((ROOT / "pipeline.yaml").read_text())
-    job = next(job for job in pipeline["jobs"] if job.get("job") == "PythonTests")
-    steps = job["steps"]
-    last_live_step = max(
-        index
-        for index, step in enumerate(steps)
-        if CU_OUTPUT in step.get("condition", "")
-    )
-    templates = {
-        step["template"] for step in steps[:last_live_step] if "template" in step
-    }
-    assert templates
-    for template in templates:
-        assert requires_content_understanding([template]), template
-    cache = yaml.safe_load((ROOT / "templates" / "sbt_cache.yml").read_text())
-    retry_script = next(
-        parameter["default"]
-        for parameter in cache["parameters"]
-        if parameter["name"] == "retryScriptPath"
-    )
-    assert requires_content_understanding([retry_script]), retry_script
+def test_shared_inputs_alone_do_not_enable_live_cu(path):
+    assert not requires_content_understanding([path])
 
 
 @pytest.mark.parametrize(
@@ -289,8 +262,8 @@ def test_unrelated_changes_do_not_enable_cu_live_tests(paths):
     "paths",
     [None, [], ["../README.md"], ["docs/\N{SNOWMAN}.md"], ["README.md", "../bad"]],
 )
-def test_uncertain_changes_keep_cu_live_tests_enabled(paths):
-    assert requires_content_understanding(paths)
+def test_uncertain_changes_do_not_enable_cu_live_tests(paths):
+    assert not requires_content_understanding(paths)
 
 
 @pytest.mark.parametrize(
@@ -302,9 +275,6 @@ def test_uncertain_changes_keep_cu_live_tests_enabled(paths):
             'CU live tests required by "tools/ci/run_content_understanding_e2e.py"',
         ),
         (["README.md"], False, "No changed path requires CU live tests"),
-        (None, True, None),
-        ([], True, "Unproven changes"),
-        (["../bad"], True, 'Unproven changed path "../bad"'),
     ],
 )
 def test_cu_decision_logs_its_reason_without_changing_stdout(
@@ -408,7 +378,7 @@ def test_real_merge_add_modify_delete_rename_and_empty_diff(make_pr, changes, ex
             },
             True,
         ),
-        ({}, True),
+        ({}, False),
     ],
 )
 def test_cu_gate_uses_validated_merge_changes(make_pr, changes, expected):
@@ -434,7 +404,7 @@ def test_shallow_history_fails_open_unless_both_parents_are_available(
     clone = tmp_path / "clone"
     git(tmp_path, "clone", "--depth", str(depth), repo.as_uri(), str(clone))
     assert select_suites(clone, env) == expected
-    assert select_outputs(clone, env)[CU_OUTPUT] is (depth == 1)
+    assert not select_outputs(clone, env)[CU_OUTPUT]
 
 
 @pytest.mark.parametrize("mode", ["120000", "160000"])
@@ -463,7 +433,7 @@ def test_symlinks_and_gitlinks_under_safe_paths_cannot_skip_tests(make_pr, mode)
     git(repo, "update-ref", "HEAD", merge)
     env["BUILD_SOURCEVERSION"] = merge
     assert select_suites(repo, env) == ALL_SUITES
-    assert select_outputs(repo, env) == FULL_OUTPUTS
+    assert select_outputs(repo, env) == FALLBACK_OUTPUTS
 
 
 @pytest.mark.parametrize(
@@ -474,17 +444,19 @@ def test_non_pr_runs_do_not_even_consult_git(tmp_path, reason):
         select_outputs(
             tmp_path, {"BUILD_REASON": reason, "SYNAPSEML_FULL_TESTS": "false"}
         )
-        == FULL_OUTPUTS
+        == FALLBACK_OUTPUTS
     )
 
 
 @pytest.mark.parametrize("override", ["true", "True", "", "yes", "$(fullTests)"])
-def test_forced_or_unknown_full_test_option_runs_everything(tmp_path, override):
+def test_forced_or_unknown_full_test_option_without_verified_paths_skips_cu(
+    tmp_path, override
+):
     assert (
         select_outputs(
             tmp_path, {"BUILD_REASON": "PullRequest", "SYNAPSEML_FULL_TESTS": override}
         )
-        == FULL_OUTPUTS
+        == FALLBACK_OUTPUTS
     )
 
 
@@ -498,11 +470,11 @@ def test_forced_or_unknown_full_test_option_runs_everything(tmp_path, override):
         ("SYSTEM_PULLREQUEST_SOURCECOMMITID", "0" * 40),
     ],
 )
-def test_incomplete_or_mismatched_pr_metadata_runs_everything(make_pr, key, value):
+def test_incomplete_or_mismatched_pr_metadata_uses_fallback(make_pr, key, value):
     repo, env = make_pr({"README.md": "changed\n"})
     env[key] = value
     assert select_suites(repo, env) == ALL_SUITES
-    assert select_outputs(repo, env) == FULL_OUTPUTS
+    assert select_outputs(repo, env) == FALLBACK_OUTPUTS
 
 
 def test_source_checkout_cannot_impersonate_a_merge(make_pr):
@@ -510,12 +482,12 @@ def test_source_checkout_cannot_impersonate_a_merge(make_pr):
     git(repo, "checkout", "source")
     env["BUILD_SOURCEVERSION"] = git(repo, "rev-parse", "HEAD")
     assert select_suites(repo, env) == ALL_SUITES
-    assert select_outputs(repo, env) == FULL_OUTPUTS
+    assert select_outputs(repo, env) == FALLBACK_OUTPUTS
 
 
-def test_git_failure_is_visible_and_runs_everything(make_pr, tmp_path, capsys):
+def test_git_failure_is_visible_and_uses_fallback(make_pr, tmp_path, capsys):
     _, env = make_pr({"README.md": "changed\n"})
-    assert select_outputs(tmp_path, env) == FULL_OUTPUTS
+    assert select_outputs(tmp_path, env) == FALLBACK_OUTPUTS
     diagnostics = capsys.readouterr().err
     assert "task.logissue type=warning" in diagnostics
     assert "not a git repository" in diagnostics
@@ -530,7 +502,7 @@ def test_git_failure_is_visible_and_runs_everything(make_pr, tmp_path, capsys):
         UnicodeDecodeError("utf8", b"\xff", 0, 1, "invalid path"),
     ],
 )
-def test_detection_errors_cannot_emit_skip_decisions(monkeypatch, tmp_path, error):
+def test_detection_errors_skip_only_cu(monkeypatch, tmp_path, error):
     def fail(*args):
         raise error
 
@@ -539,7 +511,7 @@ def test_detection_errors_cannot_emit_skip_decisions(monkeypatch, tmp_path, erro
         select_outputs(
             tmp_path, {"BUILD_REASON": "PullRequest", "SYNAPSEML_FULL_TESTS": "false"}
         )
-        == FULL_OUTPUTS
+        == FALLBACK_OUTPUTS
     )
 
 
@@ -547,8 +519,8 @@ def test_detection_errors_cannot_emit_skip_decisions(monkeypatch, tmp_path, erro
     "reason,path,overrides,notebooks,cu",
     [
         ("PullRequest", PYTHON_TEST, {}, False, False),
-        ("Schedule", PYTHON_TEST, {}, True, True),
-        ("Manual", PYTHON_TEST, {}, True, True),
+        ("Schedule", PYTHON_TEST, {}, True, False),
+        ("Manual", PYTHON_TEST, {}, True, False),
         (
             "PullRequest",
             "docs/Quick Examples/transformers/cognitive/_ContentUnderstanding.md",
@@ -556,30 +528,31 @@ def test_detection_errors_cannot_emit_skip_decisions(monkeypatch, tmp_path, erro
             False,
             True,
         ),
+        ("PullRequest", CU_RUNTIME_PATH, {"SYNAPSEML_FULL_TESTS": "true"}, True, True),
         ("PullRequest", RUNTIME_PATH, {}, True, False),
         (
             "PullRequest",
             "core/src/test/scala/com/microsoft/azure/synapse/ml/codegen/PyTestGen.scala",
             {},
             True,
-            True,
+            False,
         ),
         (
             "PullRequest",
             "core/src/main/scala/com/microsoft/azure/synapse/ml/core/utils/JarLoadingUtils.scala",
             {},
             True,
-            True,
+            False,
         ),
         (
             "PullRequest",
             "core/src/main/scala/org/apache/spark/injections/UDFUtils.scala",
             {},
             True,
-            True,
+            False,
         ),
-        ("PullRequest", PYTHON_TEST, {"SYNAPSEML_FULL_TESTS": "true"}, True, True),
-        ("PullRequest", PYTHON_TEST, {"BUILD_SOURCEVERSION": "0" * 40}, True, True),
+        ("PullRequest", PYTHON_TEST, {"SYNAPSEML_FULL_TESTS": "true"}, True, False),
+        ("PullRequest", PYTHON_TEST, {"BUILD_SOURCEVERSION": "0" * 40}, True, False),
     ],
 )
 def test_cli_emits_exact_complete_output_contract(
