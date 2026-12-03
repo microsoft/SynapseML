@@ -1,7 +1,7 @@
 # Copyright (C) Microsoft Corporation. All rights reserved.
 # Licensed under the MIT License. See LICENSE in project root for information.
 
-"""Skip notebook E2E jobs only for audited, isolated PR inputs."""
+"""Select notebook E2E families and CU live tests from verified PR inputs."""
 
 import json
 import os
@@ -17,6 +17,7 @@ OUTPUTS = {
     "databricks_gpu": "runDatabricksGpuE2E",
     "fabric": "runFabricE2E",
 }
+CU_OUTPUT = "runContentUnderstandingLive"
 ALL_SUITES = frozenset(OUTPUTS)
 MODULES = ("core", "cognitive", "deep-learning", "lightgbm", "opencv", "vw")
 GOVERNANCE_FILES = frozenset(
@@ -32,19 +33,73 @@ GOVERNANCE_FILES = frozenset(
     )
 )
 GOVERNANCE_PREFIXES = (".github/skills/", ".agents/", "reviews/")
+CU_FILES = frozenset(
+    (
+        "pipeline.yaml",
+        "build.sbt",
+        "environment.yml",
+        "templates/conda.yml",
+        "templates/kv.yml",
+        "templates/sbt_cache.yml",
+        "templates/update_cli.yml",
+        "tools/ci/e2e_impact.py",
+        "tools/ci/tests/test_e2e_impact.py",
+        "tools/ci/tests/test_pipeline_yaml.py",
+        "tools/ci/sbt_retry.sh",
+        "tools/ci/README.md",
+        "docs/Explore Algorithms/AI Services/AI Defaults.md",
+        "docs/Quick Examples/transformers/transformers_cognitive.md",
+        "cognitive/src/main/python/synapse/ml/services/__init__.py",
+        "cognitive/src/main/python/synapse/ml/services/ai/AIDefaults.py",
+        "cognitive/src/test/python/synapsemltest/services/test_AIDefaults.py",
+        "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/ai/AIDefaults.scala",
+        "cognitive/src/test/scala/com/microsoft/azure/synapse/ml/services/ai/AIDefaultsSuite.scala",
+        "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/CognitiveServiceBase.scala",
+        "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/ServiceHeaderValues.scala",
+        "core/src/main/scala/com/microsoft/azure/synapse/ml/stages/DropColumns.scala",
+        "core/src/main/scala/com/microsoft/azure/synapse/ml/stages/Lambda.scala",
+        "core/src/main/scala/com/microsoft/azure/synapse/ml/core/utils/JarLoadingUtils.scala",
+        "core/src/main/scala/org/apache/spark/injections/UDFUtils.scala",
+    )
+)
+CU_PREFIXES = (
+    "project/",
+    "core/src/main/python/synapse/ml/core/",
+    "core/src/main/scala/org/apache/spark/ml/",
+    "core/src/test/scala/com/microsoft/azure/synapse/ml/codegen/",
+) + tuple(
+    f"core/src/main/scala/com/microsoft/azure/synapse/ml/{package}/"
+    for package in (
+        "codegen",
+        "core/contracts",
+        "core/schema",
+        "io/http",
+        "logging",
+        "param",
+    )
+)
+CU_TOKEN_PREFIXES = ("cognitive/", "docs/", "tools/ci/")
+CU_PATH_TOKENS = (
+    "contentunderstanding",
+    "content_understanding",
+    "content understanding",
+)
 REGULAR_MODES = frozenset((b"000000", b"100644", b"100755"))
 OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
-def suites_for_path(path: str) -> FrozenSet[str]:
-    """Use a positive allowlist; do not infer isolation from a module name."""
-    if (
-        not path
-        or any(part in ("", ".", "..") for part in path.split("/"))
+def valid_path(path: str) -> bool:
+    return bool(path) and not (
+        any(part in ("", ".", "..") for part in path.split("/"))
         or any(ord(character) < 32 or ord(character) >= 127 for character in path)
         or "\\" in path
         or ":" in path
-    ):
+    )
+
+
+def suites_for_path(path: str) -> FrozenSet[str]:
+    """Use a positive allowlist; do not infer isolation from a module name."""
+    if not valid_path(path):
         return ALL_SUITES
     if path in GOVERNANCE_FILES or (
         path.startswith(GOVERNANCE_PREFIXES) and path.endswith(".md")
@@ -68,6 +123,35 @@ def required_suites(paths: Iterable[str]) -> FrozenSet[str]:
     if not changed_paths:
         return ALL_SUITES
     return frozenset().union(*(suites_for_path(path) for path in changed_paths))
+
+
+def requires_content_understanding(paths: Iterable[str] | None) -> bool:
+    """Keep live CU enabled for unproven changes; otherwise match its inputs."""
+    if paths is None:
+        return True
+    paths = list(paths)
+    if not paths:
+        print("Unproven changes: CU live tests remain enabled.", file=sys.stderr)
+        return True
+    for path in paths:
+        if not valid_path(path):
+            print(
+                f"Unproven changed path {json.dumps(path)}: CU live tests remain enabled.",
+                file=sys.stderr,
+            )
+            return True
+        if (
+            path in CU_FILES
+            or path.startswith(CU_PREFIXES)
+            or (
+                path.startswith(CU_TOKEN_PREFIXES)
+                and any(token in path.lower() for token in CU_PATH_TOKENS)
+            )
+        ):
+            print(f"CU live tests required by {json.dumps(path)}.", file=sys.stderr)
+            return True
+    print("No changed path requires CU live tests.", file=sys.stderr)
+    return False
 
 
 def git(repo: Path, *args: str) -> bytes:
@@ -125,16 +209,20 @@ def changed_paths(repo: Path, env: Mapping[str, str]) -> list[str]:
     return paths
 
 
-def select_suites(repo: Path, env: Mapping[str, str]) -> FrozenSet[str]:
+def select_changed_paths(repo: Path, env: Mapping[str, str]) -> list[str] | None:
+    """Return queued PR paths, or None when narrowing tests is not proven safe."""
     if env.get("BUILD_REASON") != "PullRequest":
-        print("Non-PR build: all notebook E2E jobs remain enabled.", file=sys.stderr)
-        return ALL_SUITES
+        print(
+            "Non-PR build: notebook E2E jobs and CU live tests remain enabled.",
+            file=sys.stderr,
+        )
+        return None
     # An unset or malformed override is not permission to skip tests.
     if env.get("SYNAPSEML_FULL_TESTS", "").lower() != "false":
         print(
             "Full-test override enabled or unknown: running all tests.", file=sys.stderr
         )
-        return ALL_SUITES
+        return None
     try:
         paths = changed_paths(repo, env)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
@@ -152,18 +240,35 @@ def select_suites(repo: Path, env: Mapping[str, str]) -> FrozenSet[str]:
             f"running all tests. {type(error).__name__}: {json.dumps(detail)}",
             file=sys.stderr,
         )
+        return None
+    return paths
+
+
+def suites_for_changes(paths: list[str] | None) -> FrozenSet[str]:
+    if paths is None:
         return ALL_SUITES
-    selected = required_suites(paths)
     for path in paths:
         suites = ", ".join(sorted(suites_for_path(path))) or "no notebook E2E"
         print(f"Changed path {json.dumps(path)} requires: {suites}", file=sys.stderr)
-    return selected
+    return required_suites(paths)
+
+
+def select_suites(repo: Path, env: Mapping[str, str]) -> FrozenSet[str]:
+    return suites_for_changes(select_changed_paths(repo, env))
+
+
+def select_outputs(repo: Path, env: Mapping[str, str]) -> dict[str, bool]:
+    paths = select_changed_paths(repo, env)
+    selected = suites_for_changes(paths)
+    return {
+        **{variable: suite in selected for suite, variable in OUTPUTS.items()},
+        CU_OUTPUT: requires_content_understanding(paths),
+    }
 
 
 def main() -> int:
-    selected = select_suites(Path.cwd(), os.environ)
-    for suite, variable in OUTPUTS.items():
-        decision = "true" if suite in selected else "false"
+    for variable, required in select_outputs(Path.cwd(), os.environ).items():
+        decision = "true" if required else "false"
         print(f"{variable}={decision}")
         print(f"##vso[task.setvariable variable={variable};isOutput=true]{decision}")
     return 0
