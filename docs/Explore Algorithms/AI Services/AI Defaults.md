@@ -205,8 +205,9 @@ aliases to Foundry deployment names. The defaults API neither provisions
 analyzers nor changes Foundry resource defaults. Preview-only options retain
 Content Understanding's normal API-version checks.
 
-For managed Fabric Content Understanding, leave the Foundry endpoint/key unset.
-The transformer retains its own runtime endpoint and identity behavior.
+Content Understanding requires an explicit Foundry endpoint and credentials in
+every environment, including Fabric. It does not discover a managed Fabric
+endpoint or identity.
 
 To clear settings:
 
