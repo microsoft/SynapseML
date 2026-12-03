@@ -148,6 +148,8 @@ trait HasSubscriptionKey extends HasServiceParams {
 
   def setSubscriptionKeyCol(v: String): this.type = setVectorParam(subscriptionKey, v)
 
+  private[ml] def setDefaultSubscriptionKey(v: String): this.type = setDefault(subscriptionKey -> Left(v))
+
 }
 
 trait HasAADToken extends HasServiceParams {
@@ -356,6 +358,11 @@ private[ml] object ServiceAuthHeaders {
   // underlying map all collapse to empty before the same null-key/null-value normalization.
   private def sanitizeHeaderMap(headers: Option[Map[String, String]]): Map[String, String] =
     sanitizeHeaderMap(Option(headers).flatten.orNull)
+
+  private[ml] def hasEmbeddedCredential(headers: Option[Map[String, String]], keyHeader: String,
+                                        aadHeader: String): Boolean =
+    sanitizeHeaderMap(headers).exists { case (name, value) =>
+      (name.equalsIgnoreCase(keyHeader) || name.equalsIgnoreCase(aadHeader)) && nonBlank(value) }
 
   private def addContentType(headers: mutable.Map[String, String], value: String): Unit = {
     headers.keys.filter(_.equalsIgnoreCase("Content-Type")).toSeq.foreach(headers.remove)
@@ -585,20 +592,23 @@ trait HasCognitiveServiceInput extends HasURL with HasSubscriptionKey with HasAA
     resolveServiceAuthHeaders(row, addContentType, fabricFallbackAuthHeader).headers
   }
 
+  // A key that is only a default, such as a scoped AIDefaults key, is a fallback: any other credential for the
+  // row wins, whether an AAD token, a custom auth header, or a credential embedded in the custom headers.
+  private[ml] def defaultKeyYields(token: Option[String], customAuth: Option[String],
+                                   custom: Option[Map[String, String]]): Boolean =
+    !isSet(subscriptionKey) && (Seq(token, customAuth).flatten.exists(ServiceAuthHeaders.nonBlank) ||
+      ServiceAuthHeaders.hasEmbeddedCredential(custom, subscriptionKeyHeaderName, aadHeaderName))
+
   private def resolveServiceAuthHeaders(
       row: Row,
       addContentType: Boolean,
       fabricFallbackAuthHeader: => Option[String]): ServiceAuthHeaders.Resolution = {
-    ServiceAuthHeaders.resolve(
-      getHeaderStringValueOpt(row, subscriptionKey),
-      subscriptionKeyHeaderName,
-      aadHeaderName,
-      getHeaderStringValueOpt(row, AADToken),
-      getCustomAuthHeader(row),
-      getCustomHeaders(row),
-      fabricFallbackAuthHeader,
-      getHeaderMapValueOpt(row, telemHeaders),
-      if (addContentType) Option(contentType(row)) else None)
+    val key = getHeaderStringValueOpt(row, subscriptionKey)
+    val (token, customAuth, custom) = (getHeaderStringValueOpt(row, AADToken), getCustomAuthHeader(row),
+      getCustomHeaders(row))
+    ServiceAuthHeaders.resolve(key.filterNot(_ => defaultKeyYields(token, customAuth, custom)),
+      subscriptionKeyHeaderName, aadHeaderName, token, customAuth, custom, fabricFallbackAuthHeader,
+      getHeaderMapValueOpt(row, telemHeaders), if (addContentType) Option(contentType(row)) else None)
   }
 
   protected def inputFunc(schema: StructType): Row => Option[HttpRequestBase] = {

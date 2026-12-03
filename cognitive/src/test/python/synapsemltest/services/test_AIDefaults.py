@@ -235,6 +235,73 @@ class TestAIDefaults(unittest.TestCase):
                 overridden = scope.apply_to(original.setEndpoint(other_url))
                 self.assertFalse(overridden.isSet(overridden.subscriptionKey))
 
+    def test_content_understanding_uses_scoped_defaults_without_apply_to(self):
+        from synapse.ml.services.contentunderstanding import ContentUnderstanding
+
+        reply = {"status": "Succeeded", "result": {"contents": []}}
+        data = spark.createDataFrame(
+            [
+                ("https://example.invalid/a.pdf", {"X-Correlation": "example"}),
+                (
+                    "https://example.invalid/b.pdf",
+                    {"Ocp-Apim-Subscription-Key": "synthetic-row"},
+                ),
+            ],
+            "url STRING, headers MAP<STRING, STRING>",
+        ).coalesce(1)
+        headers = []
+        with endpoint(reply, recorded_headers=headers) as (url, requests):
+            scope = self.defaults.for_api("content_understanding")
+            scope.set_endpoint(url).set_api_key("synthetic-scoped")
+            scope.set_analyzer_id("custom")
+            stage = (
+                ContentUnderstanding()
+                .setDocumentUrlCol("url")
+                .setCustomHeadersCol("headers")
+                .setOutputCol("analysis")
+                .setErrorCol("error")
+            )
+            rows = stage.transform(data).collect()
+            self.assertEqual([row.analysis.status for row in rows], ["Succeeded"] * 2)
+            self.assertTrue(all("/custom:analyze" in path for path, _ in requests))
+            self.assertEqual(
+                [sent["ocp-apim-subscription-key"] for sent in headers],
+                ["synthetic-scoped", "synthetic-row"],
+            )
+            java_stage = stage._java_obj
+            self.assertFalse(java_stage.isSet(java_stage.getParam("url")))
+            self.assertFalse(
+                java_stage.isDefined(java_stage.getParam("subscriptionKey"))
+            )
+
+    def test_content_understanding_apply_to_returns_frozen_copy(self):
+        from synapse.ml.services.contentunderstanding import ContentUnderstanding
+
+        data = spark.createDataFrame([("https://example.invalid/a.pdf",)], "url STRING")
+        scope = self.defaults.for_api("content_understanding")
+        scope.set_endpoint("https://cu.example.invalid").set_api_key("synthetic-key")
+        original = (
+            ContentUnderstanding()
+            .setDocumentUrlCol("url")
+            .setOutputCol("analysis")
+            .setErrorCol("error")
+        )
+        frozen = scope.apply_to(original)
+        # The scope gains an invalid analyzer the copy never took and keeps its
+        # key without an endpoint. Planning a transform sends no request.
+        scope.set_analyzer_id("not a valid analyzer")
+        scope.reset_endpoint()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "frozen")
+            frozen.write().save(path)
+            for candidate in (frozen, ContentUnderstanding.load(path)):
+                candidate.transform(data)
+                self.assertTrue(candidate.getAiDefaultsFrozen())
+                self.assertEqual(candidate.getSubscriptionKey(), "synthetic-key")
+        self.assertFalse(original.isSet(original.aiDefaultsFrozen))
+        with self.assertRaises(IllegalArgumentException):
+            original.transform(data)
+
 
 if __name__ == "__main__":
     unittest.main()

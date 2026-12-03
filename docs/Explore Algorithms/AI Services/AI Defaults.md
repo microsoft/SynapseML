@@ -159,8 +159,10 @@ retain their normal Spark ML persistence behavior. Do not print key getters.
 ## Foundry Content Understanding
 
 Content Understanding has its own scope; it never inherits OpenAI defaults.
-Because its transformer ships separately, apply the shared configuration
-explicitly to a copy using `apply_to` (Python) or `applyTo` (Scala):
+`ContentUnderstanding` resolves this scope on an internal copy each time it
+transforms data, checks a schema, or calls `createAnalyzer` or `getAnalyzer`.
+Settings and column bindings on the stage win, and the stage itself doesn't
+change:
 
 ```python
 from synapse.ml.services.contentunderstanding import ContentUnderstanding
@@ -172,15 +174,27 @@ content.set_api_version("2026-06-01-preview")
 content.set_analyzer_id("prebuilt-invoice")
 content.set_model_deployments({"completion": "your-deployment"})
 
-stage = content.apply_to(
+stage = (
     ContentUnderstanding()
     .setDocumentUrlCol("document_url")
     .setOutputCol("analysis")
     .setErrorCol("error")
 )
+results = stage.transform(documents)
 ```
 
-Signatures:
+Saving `stage` stores none of these defaults, so a loaded stage uses the
+defaults of the JVM that runs it. `createAnalyzer` accepts an `analyzerId` from
+this scope as well as one set on the stage.
+
+The scoped key is a fallback. A key, token, or custom authorization header set
+on the stage wins, including a column binding. With `customHeadersCol`, a row
+whose headers carry a non-blank `Ocp-Apim-Subscription-Key` or `Authorization`
+uses that credential, and other rows use the scoped key. `AIPrompt` treats
+header columns the same way.
+
+To freeze the current defaults into a stage, for example before saving it, use
+`apply_to` (Python) or `applyTo` (Scala):
 
 ```text
 scope.apply_to(stage: T) -> T  # T is a ContentUnderstanding stage.
@@ -191,14 +205,15 @@ scope.applyTo[T <: CognitiveServicesBaseNoHandler with HasCognitiveServiceInput]
 ```
 
 Only the `content_understanding` scope and a Content Understanding stage are
-accepted. The returned stage has an independent parameter copy; explicit
-instance settings win. It snapshots the defaults, including credentials:
-saving that copy persists them just like calling the stage's own setters.
-Later defaults changes do not change the returned copy.
-Copied credentials follow Content Understanding's normal stage credential
-precedence, including precedence over `customHeadersCol`. For row-varying
-authentication, bind `subscriptionKey` or `AADToken` to a column on the original
-stage; that explicit authentication binding prevents copying the scoped key.
+accepted. The returned copy is frozen. It keeps the current values and ignores
+later changes to the defaults, even for settings the scope doesn't have yet.
+Saving that copy saves the values, including the key, and a loaded copy stays
+frozen. `apply_to` marks the copy by setting its `aiDefaultsFrozen` parameter.
+Applying the scope to a frozen copy again fills only its unset settings.
+
+The copied key is still a fallback. A token, custom authorization header, or
+row credential beats it, even one you set on the copy later. A newer scoped key
+doesn't replace it.
 
 `modelDeployments` is a per-request mapping from service model names or prebuilt
 aliases to Foundry deployment names. The defaults API neither provisions
