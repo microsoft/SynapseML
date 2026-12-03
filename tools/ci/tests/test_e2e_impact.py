@@ -11,11 +11,14 @@ import yaml
 
 from tools.ci.e2e_impact import (
     ALL_SUITES,
+    CU_OUTPUT,
     GOVERNANCE_FILES,
     MODULES,
     OUTPUTS,
     changed_paths,
     required_suites,
+    requires_content_understanding,
+    select_changed_paths,
     select_suites,
     suites_for_path,
 )
@@ -149,6 +152,48 @@ def test_empty_and_mixed_changes_cannot_hide_impact():
         assert required_suites([path, "unknown"]) == ALL_SUITES
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/"
+        "contentunderstanding/ContentUnderstanding.scala",
+        "cognitive/src/test/python/synapsemltest/services/test_ContentUnderstandingE2E.py",
+        "cognitive/src/test/python/synapsemltest/services/content_understanding_fixtures.py",
+        "cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/ai/AIDefaults.scala",
+        "docs/Explore Algorithms/AI Services/Content Understanding.md",
+        "docs/Explore Algorithms/AI Services/Quickstart - Azure Content Understanding in Spark.ipynb",
+        "docs/Explore Algorithms/AI Services/AI Defaults.md",
+        "docs/Quick Examples/transformers/cognitive/_ContentUnderstanding.md",
+        "tools/ci/run_content_understanding_e2e.py",
+        "tools/ci/tests/test_content_understanding_notebook.py",
+        "tools/ci/e2e_impact.py",
+        "pipeline.yaml",
+    ],
+)
+def test_cu_code_docs_and_gate_changes_enable_live_tests(path):
+    assert requires_content_understanding([path])
+    assert requires_content_understanding(["README.md", path])
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["README.md"],
+        [RUNTIME_PATH],
+        [PYTHON_TEST, "website/package.json"],
+        ["cognitive/src/main/scala/example/OtherService.scala"],
+        ["docs/Explore Algorithms/AI Services/OpenAI.md"],
+    ],
+)
+def test_unrelated_changes_do_not_enable_cu_live_tests(paths):
+    assert not requires_content_understanding(paths)
+
+
+@pytest.mark.parametrize("paths", [None, [], ["../README.md"], ["docs/\N{SNOWMAN}.md"]])
+def test_uncertain_changes_keep_cu_live_tests_enabled(paths):
+    assert requires_content_understanding(paths)
+
+
 def git(repo, *args, input=None):
     return subprocess.run(
         ["git", "-C", str(repo), *args],
@@ -219,6 +264,29 @@ def make_pr(tmp_path):
 def test_real_merge_add_modify_delete_rename_and_empty_diff(make_pr, changes, expected):
     repo, env = make_pr(changes)
     assert select_suites(repo, env) == expected
+
+
+@pytest.mark.parametrize(
+    "changes,expected",
+    [
+        ({"README.md": "changed\n"}, False),
+        (
+            {"docs/Explore Algorithms/AI Services/Content Understanding.md": "new\n"},
+            True,
+        ),
+        (
+            {
+                RUNTIME_PATH: None,
+                "docs/Quick Examples/transformers/cognitive/_ContentUnderstanding.md": "moved\n",
+            },
+            True,
+        ),
+        ({}, True),
+    ],
+)
+def test_cu_gate_uses_validated_merge_changes(make_pr, changes, expected):
+    repo, env = make_pr(changes)
+    assert requires_content_understanding(select_changed_paths(repo, env)) == expected
 
 
 def test_target_advancement_cannot_erase_the_queued_runtime_change(make_pr):
@@ -358,7 +426,7 @@ def test_cli_emits_exact_complete_output_contract(make_pr, reason):
         text=True,
     )
     selected = frozenset() if reason == "PullRequest" else ALL_SUITES
-    assert result.stdout.splitlines() == [
+    expected = [
         line
         for suite, variable in OUTPUTS.items()
         for line in (
@@ -367,6 +435,14 @@ def test_cli_emits_exact_complete_output_contract(make_pr, reason):
             f"{'true' if suite in selected else 'false'}",
         )
     ]
+    decision = "false" if reason == "PullRequest" else "true"
+    expected.extend(
+        [
+            f"{CU_OUTPUT}={decision}",
+            f"##vso[task.setvariable variable={CU_OUTPUT};isOutput=true]{decision}",
+        ]
+    )
+    assert result.stdout.splitlines() == expected
 
 
 def test_pipeline_gates_only_audited_families_and_keeps_full_schedule():
@@ -418,9 +494,7 @@ def test_pipeline_gates_only_audited_families_and_keeps_full_schedule():
     assert prewarm[1]["env"] == {"SYNAPSEML_FULL_TESTS": "${{ parameters.fullTests }}"}
     helpers = jobs["CIHelpers"]
     assert "dependsOn" not in helpers
-    assert helpers["condition"] == (
-        "ne('${{ parameters.diagnoseContentUnderstanding }}', true)"
-    )
+    assert helpers.get("condition", "succeeded()") == "succeeded()"
     assert helpers["steps"][0]["retryCountOnTaskFailure"] == 2
     assert "python3 -m pytest tools/ci/tests/ -q" in helpers["steps"][1]["bash"]
     assert pipeline["schedules"] == [
@@ -432,7 +506,6 @@ def test_pipeline_gates_only_audited_families_and_keeps_full_schedule():
         }
     ]
     parameters = {parameter["name"]: parameter for parameter in pipeline["parameters"]}
-    assert parameters["diagnoseContentUnderstanding"]["default"] is False
     assert parameters["fullTests"]["default"] is False
     for name in (
         "testUnit",

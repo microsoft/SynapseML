@@ -17,6 +17,7 @@ OUTPUTS = {
     "databricks_gpu": "runDatabricksGpuE2E",
     "fabric": "runFabricE2E",
 }
+CU_OUTPUT = "runContentUnderstandingLive"
 ALL_SUITES = frozenset(OUTPUTS)
 MODULES = ("core", "cognitive", "deep-learning", "lightgbm", "opencv", "vw")
 GOVERNANCE_FILES = frozenset(
@@ -36,15 +37,18 @@ REGULAR_MODES = frozenset((b"000000", b"100644", b"100755"))
 OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
-def suites_for_path(path: str) -> FrozenSet[str]:
-    """Use a positive allowlist; do not infer isolation from a module name."""
-    if (
-        not path
-        or any(part in ("", ".", "..") for part in path.split("/"))
+def valid_path(path: str) -> bool:
+    return bool(path) and not (
+        any(part in ("", ".", "..") for part in path.split("/"))
         or any(ord(character) < 32 or ord(character) >= 127 for character in path)
         or "\\" in path
         or ":" in path
-    ):
+    )
+
+
+def suites_for_path(path: str) -> FrozenSet[str]:
+    """Use a positive allowlist; do not infer isolation from a module name."""
+    if not valid_path(path):
         return ALL_SUITES
     if path in GOVERNANCE_FILES or (
         path.startswith(GOVERNANCE_PREFIXES) and path.endswith(".md")
@@ -68,6 +72,36 @@ def required_suites(paths: Iterable[str]) -> FrozenSet[str]:
     if not changed_paths:
         return ALL_SUITES
     return frozenset().union(*(suites_for_path(path) for path in changed_paths))
+
+
+def requires_content_understanding(paths: Iterable[str] | None) -> bool:
+    if paths is None:
+        return True
+    paths = list(paths)
+    if not paths:
+        return True
+    for path in paths:
+        if not valid_path(path):
+            return True
+        if path in (
+            "pipeline.yaml",
+            "tools/ci/e2e_impact.py",
+            "tools/ci/tests/test_e2e_impact.py",
+            "tools/ci/tests/test_pipeline_yaml.py",
+            "docs/Explore Algorithms/AI Services/AI Defaults.md",
+        ):
+            return True
+        if path.startswith(("cognitive/", "docs/", "tools/ci/")) and any(
+            name in path.lower()
+            for name in (
+                "contentunderstanding",
+                "content_understanding",
+                "content understanding",
+                "aidefaults",
+            )
+        ):
+            return True
+    return False
 
 
 def git(repo: Path, *args: str) -> bytes:
@@ -125,16 +159,16 @@ def changed_paths(repo: Path, env: Mapping[str, str]) -> list[str]:
     return paths
 
 
-def select_suites(repo: Path, env: Mapping[str, str]) -> FrozenSet[str]:
+def select_changed_paths(repo: Path, env: Mapping[str, str]) -> list[str] | None:
     if env.get("BUILD_REASON") != "PullRequest":
         print("Non-PR build: all notebook E2E jobs remain enabled.", file=sys.stderr)
-        return ALL_SUITES
+        return None
     # An unset or malformed override is not permission to skip tests.
     if env.get("SYNAPSEML_FULL_TESTS", "").lower() != "false":
         print(
             "Full-test override enabled or unknown: running all tests.", file=sys.stderr
         )
-        return ALL_SUITES
+        return None
     try:
         paths = changed_paths(repo, env)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
@@ -152,20 +186,33 @@ def select_suites(repo: Path, env: Mapping[str, str]) -> FrozenSet[str]:
             f"running all tests. {type(error).__name__}: {json.dumps(detail)}",
             file=sys.stderr,
         )
+        return None
+    return paths
+
+
+def suites_for_changes(paths: list[str] | None) -> FrozenSet[str]:
+    if paths is None:
         return ALL_SUITES
-    selected = required_suites(paths)
     for path in paths:
         suites = ", ".join(sorted(suites_for_path(path))) or "no notebook E2E"
         print(f"Changed path {json.dumps(path)} requires: {suites}", file=sys.stderr)
-    return selected
+    return required_suites(paths)
+
+
+def select_suites(repo: Path, env: Mapping[str, str]) -> FrozenSet[str]:
+    return suites_for_changes(select_changed_paths(repo, env))
 
 
 def main() -> int:
-    selected = select_suites(Path.cwd(), os.environ)
+    paths = select_changed_paths(Path.cwd(), os.environ)
+    selected = suites_for_changes(paths)
     for suite, variable in OUTPUTS.items():
         decision = "true" if suite in selected else "false"
         print(f"{variable}={decision}")
         print(f"##vso[task.setvariable variable={variable};isOutput=true]{decision}")
+    decision = "true" if requires_content_understanding(paths) else "false"
+    print(f"{CU_OUTPUT}={decision}")
+    print(f"##vso[task.setvariable variable={CU_OUTPUT};isOutput=true]{decision}")
     return 0
 
 

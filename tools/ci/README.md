@@ -147,6 +147,17 @@ installation retries, but test failures do not. A failure marks CI red without
 preventing product tests from running. Use `python -m pytest` from the repository
 root so the helper modules are importable.
 
+The separate `runContentUnderstandingLive` output gates the cognitive Python
+job's CU JAR snapshot, credential fetch, live E2E suite, and semantic notebook.
+Verified PRs enable these steps for CU code, tests, documentation, `AIDefaults`,
+or the CU pipeline/selection wiring. Unrelated PRs skip them without skipping
+ordinary Python tests. The same merge validation, full-test override, and
+fail-open behavior apply; non-PR builds retain live CU coverage. The live E2E
+step sets `CONTENT_UNDERSTANDING_TEST_PREVIEW=1` to exercise the preview case.
+CI does not configure shared CU resource defaults or offer a diagnostic-only
+build mode. The standalone diagnostic still supports analyzer diagnostics and
+read-only model inspection, but cannot configure resource defaults.
+
 The selector tests exercise real Git repositories, shallow
 checkouts, moving targets, renames, type changes, mixed inputs, manual/scheduled
 runs, and output-to-job wiring. This PR changes CI itself, so its own validation
