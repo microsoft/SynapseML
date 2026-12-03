@@ -17,13 +17,14 @@ GENERATED_TESTS = (
     Path("cognitive") / "target" / "scala-2.12" / "generated" / "test" / "python"
 )
 REPORT_NAME = "python-test-content-understanding-live.xml"
+NO_REPORT = "no JUnit report was produced"
 
 
 def preview_failure(report: Path) -> str | None:
     try:
         root = ET.parse(report).getroot()
     except FileNotFoundError:
-        return "no JUnit report was produced"
+        return NO_REPORT
     except (OSError, ET.ParseError, LookupError, ValueError) as error:
         return f"report could not be read ({type(error).__name__})"
     if root.tag == "testsuite":
@@ -97,7 +98,7 @@ def main() -> int:
                 private_report.replace(report)
             except FileNotFoundError:
                 if result == 0:
-                    if reason == "no JUnit report was produced":
+                    if reason == NO_REPORT:
                         log_issue(
                             f"CU preview {PREVIEW_TEST_NAME} did not pass: {reason}"
                         )

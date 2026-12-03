@@ -119,6 +119,8 @@ def test_runs_generated_suite_once_and_propagates_result(
             assert "verification passed" not in error
             if exit_code == 1:
                 assert str(live_report.relative_to(runner.ROOT)) in error
+            elif exit_code == 5:
+                assert str(live_report.relative_to(runner.ROOT)) not in error
     else:
         assert report == live_report
         assert kwargs["env"] is None
@@ -136,7 +138,7 @@ def test_runs_generated_suite_once_and_propagates_result(
 @pytest.mark.parametrize(
     "payload,reason",
     [
-        (None, "no JUnit report was produced"),
+        (None, runner.NO_REPORT),
         ("<testsuite/>", "testcase not found"),
         (
             "<testsuite><testcase name='test_other_ga_case'/></testsuite>",
@@ -204,7 +206,6 @@ def test_opted_in_preview_requires_a_fresh_passing_report(
         PASSING_REPORT if payload is None else payload
     )
     if payload is None:
-        assert "no JUnit report was produced" in error
         assert "report location:" not in error
         assert live_report.name not in error
     else:
@@ -452,6 +453,8 @@ def test_report_disappearance_after_verification_is_a_publication_error(
     error = capsys.readouterr().err
     assert "report replacement failed (FileNotFoundError)" in error
     assert "staging report no longer available" in error
+    assert str(live_report.relative_to(runner.ROOT)) not in error
+    assert "##vso[task.logissue type=error]" in error
     assert "did not pass" not in error
     if payload == SKIPPED_REPORT:
         assert "preview check: testcase reported skipped" in error
