@@ -12,6 +12,7 @@ import com.microsoft.azure.synapse.ml.param.ServiceParam
 import com.microsoft.azure.synapse.ml.services.{
   CognitiveServicesBaseNoHandler, HasAPIVersion, HasCognitiveServiceInput, HasInternalJsonOutputParser,
   ServiceAuthHeaders}
+import com.microsoft.azure.synapse.ml.services.ai.AIDefaults
 import com.microsoft.azure.synapse.ml.stages.{DropColumns, Lambda}
 import org.apache.http.client.methods.{HttpGet, HttpPost, HttpPut, HttpRequestBase}
 import org.apache.http.client.utils.URIBuilder
@@ -36,6 +37,12 @@ object ContentUnderstanding extends ComplexParamsReadable[ContentUnderstanding] 
   private[contentunderstanding] def internalColumnName(prefix: String,
                                                       columns: scala.collection.Set[String]): String =
     DatasetExtensions.findUnusedColumnName(prefix, columns, caseInsensitiveResolution)
+
+  // Every call resolves the content_understanding AIDefaults scope on a copy, so saving a stage never
+  // captures ambient settings or credentials. A frozen applyTo snapshot keeps the settings it copied instead.
+  private[contentunderstanding] def withDefaults(stage: ContentUnderstanding): ContentUnderstanding =
+    if (stage.get(stage.aiDefaultsFrozen).contains(true)) stage.copy(ParamMap.empty)
+    else AIDefaults.applyContent(stage)
 }
 
 /** Lazy, one-document-per-row Content Understanding analysis with resumable operation handles.
@@ -106,7 +113,8 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
   private def configured(param: ServiceParam[_]): Boolean = get(param).orElse(getDefault(param)).isDefined
 
   private def validateConfiguration(resolver: ColumnResolver): Unit = {
-    require(isSet(url), "Content Understanding requires an explicit endpoint. Call setEndpoint(resourceRoot).")
+    require(isSet(url), "Content Understanding requires an explicit endpoint. " +
+      "Call setEndpoint(resourceRoot) or set one in the content_understanding AIDefaults scope.")
     validateEndpoint(getUrl)
     require(!isSet(customUrlRoot), "customUrlRoot is not supported; use setEndpoint.")
     require(getConcurrency > 0, "concurrency must be positive.")
@@ -126,13 +134,16 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
     validateConfiguration(resolver)
     def scalarValue[T](param: ServiceParam[T]): Option[T] =
       get(param).orElse(getDefault(param)).flatMap(_.left.toOption)
+    val (token, customAuth, custom) =
+      (scalarValue(AADToken), scalarValue(CustomAuthHeader), scalarValue(customHeaders))
+    // Fingerprint the scalar credential that header resolution selects; a default-only key is only a fallback.
     val scalarAuthHeaders = ServiceAuthHeaders.resolve(
-      scalarValue(subscriptionKey),
+      scalarValue(subscriptionKey).filterNot(_ => defaultKeyYields(token, customAuth, custom)),
       subscriptionKeyHeaderName,
       aadHeaderName,
-      scalarValue(AADToken),
-      scalarValue(CustomAuthHeader),
-      scalarValue(customHeaders),
+      token,
+      customAuth,
+      custom,
       None,
       scalarValue(telemHeaders),
       None).headers
@@ -158,15 +169,14 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
     get(param).orElse(getDefault(param)).exists(_.isRight)
 
   private def rowUsesColumnAuth(row: Row): Boolean = {
-    val explicitCredential = Seq(subscriptionKey, AADToken, CustomAuthHeader)
-      .find(param => getValueOpt(row, param).exists(ServiceAuthHeaders.nonBlank))
-    explicitCredential.map(isColumn).getOrElse {
-      val embeddedCredential = getValueOpt(row, customHeaders).exists(_.exists { case (name, value) =>
-        (name.equalsIgnoreCase(subscriptionKeyHeaderName) || name.equalsIgnoreCase(aadHeaderName)) &&
-          ServiceAuthHeaders.nonBlank(value)
-      })
-      embeddedCredential && isColumn(customHeaders)
-    }
+    val (token, customAuth, custom) =
+      (getValueOpt(row, AADToken), getValueOpt(row, CustomAuthHeader), getValueOpt(row, customHeaders))
+    // Report the credential that header resolution selects; a default-only key yields to every other one.
+    val key = getValueOpt(row, subscriptionKey).filterNot(_ => defaultKeyYields(token, customAuth, custom))
+    Seq(key -> subscriptionKey, token -> AADToken, customAuth -> CustomAuthHeader)
+      .collectFirst { case (Some(value), param) if ServiceAuthHeaders.nonBlank(value) => isColumn(param) }
+      .getOrElse(ServiceAuthHeaders.hasEmbeddedCredential(custom, subscriptionKeyHeaderName, aadHeaderName) &&
+        isColumn(customHeaders))
   }
 
   private def expectedType(param: ServiceParam[_]): DataType = {
@@ -404,7 +414,7 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
   }
 
   private def buildInternalTransformer(schema: StructType, resolver: ColumnResolver): PipelineModel = {
-    val snapshot = copy(ParamMap.empty)
+    val snapshot = ContentUnderstanding.withDefaults(this)
     snapshot.validateInputSchema(schema, resolver)
     require(!schema.fieldNames.exists(name => resolver(name, snapshot.getOutputCol)) &&
       !schema.fieldNames.exists(name => resolver(name, snapshot.getErrorCol)),
@@ -474,25 +484,29 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
   }
 
   /** Provision a custom analyzer explicitly. Resource defaults are never changed.
+    * Unset connection and analyzer settings come from the content_understanding AIDefaults scope.
     * Throws ContentUnderstandingException with the response on service failure or poll exhaustion.
     */
   def createAnalyzer(definitionJson: String, allowReplace: Boolean): String = logManagement("createAnalyzer") {
-    validateManagement()
-    require(isSet(analyzerId), "createAnalyzer requires an explicit analyzerId.")
+    val stage = ContentUnderstanding.withDefaults(this)
+    stage.validateManagement()
+    require(stage.isSet(stage.analyzerId),
+      "createAnalyzer requires an explicit analyzerId, set on the stage or in the content_understanding defaults.")
     require(Option(definitionJson).exists(_.trim.nonEmpty), "definitionJson must be a nonempty analyzer JSON object.")
     require(ContentUnderstandingResponseParsing.asObject(definitionJson).isDefined,
       "definitionJson must be a valid analyzer JSON object within the JSON depth and numeric-token limits.")
-    val request = new HttpPut(buildUrl(s"$AnalyzersPath/$getAnalyzerId",
-      Seq("api-version" -> getApiVersion, "allowReplace" -> allowReplace.toString)))
+    val request = new HttpPut(stage.buildUrl(s"$AnalyzersPath/${stage.getAnalyzerId}",
+      Seq("api-version" -> stage.getApiVersion, "allowReplace" -> allowReplace.toString)))
     request.setEntity(new StringEntity(definitionJson, ContentType.APPLICATION_JSON))
-    addHeaders(request, Row.empty)
+    stage.addHeaders(request, Row.empty)
     ContentUnderstandingProtocol.createAnalyzer(
-      settings(), new HTTPRequestData(request), analyzerRequest, getAnalyzerId)
+      stage.settings(), new HTTPRequestData(request), stage.analyzerRequest, stage.getAnalyzerId)
   }
 
   def getAnalyzer(): String = logManagement("getAnalyzer") {
-    validateManagement()
-    ContentUnderstandingProtocol.getAnalyzer(settings(), analyzerRequest)
+    val stage = ContentUnderstanding.withDefaults(this)
+    stage.validateManagement()
+    ContentUnderstandingProtocol.getAnalyzer(stage.settings(), stage.analyzerRequest)
   }
 }
 

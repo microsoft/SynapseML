@@ -221,10 +221,16 @@ class AIDefaultsScope:
         self._defaults.resetAllowInputTruncation()
 
     def apply_to(self, stage: _Stage) -> _Stage:
-        """Copy ContentUnderstanding with explicit params winning over defaults.
+        """Copy ContentUnderstanding with the current defaults applied.
 
-        The copy snapshots configuration, including credentials. Saving that
-        copy persists those values just like calling the stage's own setters.
+        ContentUnderstanding resolves its defaults on every call, so use this
+        only to freeze a snapshot, for example before saving. Explicit params
+        win. The copy is frozen. It keeps these settings and ignores later
+        changes to the defaults, even for settings the scope does not have
+        yet. Saving the copy persists the snapshot, including the key, and a
+        loaded copy stays frozen. The copied key is a fallback. A token, a
+        custom authorization header, or a row credential wins over it, even
+        one set on the copy later.
         """
         result = stage.copy({})
         result._java_obj = self._defaults.applyTo(result._java_obj)

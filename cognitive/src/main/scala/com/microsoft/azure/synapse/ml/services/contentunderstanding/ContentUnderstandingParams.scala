@@ -10,7 +10,7 @@ import org.apache.spark.ml.param.{BooleanParam, IntParam, Param, ParamValidators
 import spray.json.DefaultJsonProtocol._
 
 trait ContentUnderstandingParams extends HasServiceParams with ContentUnderstandingLimits
-  with HasAllowInputTruncation with HasRetryThrottledRequests {
+  with HasAllowInputTruncation with HasRetryThrottledRequests with HasAIDefaultsFrozen {
 
   val analyzerId = new ServiceParam[String](this, "analyzerId",
     "Prebuilt or explicitly provisioned custom analyzer identifier.")
@@ -160,6 +160,15 @@ trait HasRetryThrottledRequests extends HasServiceParams {
   def getRetryThrottledRequests: Boolean = $(retryThrottledRequests)
 
   setDefault(retryThrottledRequests -> false)
+}
+
+trait HasAIDefaultsFrozen extends HasServiceParams {
+  val aiDefaultsFrozen = new BooleanParam(this, "aiDefaultsFrozen",
+    "Set by AIDefaults applyTo: the stage keeps the content_understanding settings it copied and ignores " +
+      "later scope changes.")
+
+  def setAiDefaultsFrozen(value: Boolean): this.type = set(aiDefaultsFrozen, value)
+  def getAiDefaultsFrozen: Boolean = $(aiDefaultsFrozen)
 }
 
 trait ContentUnderstandingLimits extends HasServiceParams {

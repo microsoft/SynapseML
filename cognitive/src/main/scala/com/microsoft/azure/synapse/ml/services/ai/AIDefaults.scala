@@ -172,7 +172,8 @@ object AIDefaults {
     credentials ++ selected.keys.map(paramName)
   }
 
-  private[ai] def applyContent[T <: CognitiveServicesBaseNoHandler with HasCognitiveServiceInput](stage: T): T = {
+  private[services] def applyContent[T <: CognitiveServicesBaseNoHandler with HasCognitiveServiceInput](
+      stage: T): T = {
     require(stage.getInternalServiceType == "contentunderstanding",
       "content_understanding defaults can only be applied to ContentUnderstanding")
     val result = stage.copy(ParamMap.empty).asInstanceOf[T]
@@ -180,6 +181,9 @@ object AIDefaults {
     values.foreach { case (field, value) =>
       if (field == "endpoint") {
         if (!result.isSet(result.url) && !result.isSet(result.customUrlRoot)) result.setEndpoint(value.toString)
+      } else if (field == "apiKey") {
+        // A default lets row credentials in customHeaders win, and a key already copied onto the stage stays.
+        if (!result.isDefined(result.subscriptionKey)) result.setDefaultSubscriptionKey(value.toString)
       } else if (!result.isSet(result.getParam(paramName(field)))) setValue(result, field, value)
     }
     result
@@ -309,9 +313,15 @@ private[ai] trait ContentUnderstandingDefaultParams {
   def getAllowInputTruncation: Option[Boolean] = get[Boolean]("allowInputTruncation")
   def resetAllowInputTruncation(): Unit = clear("allowInputTruncation")
 
-  /** Explicitly snapshots Foundry CU defaults onto a copy; does not provision or alter a Foundry resource. */
+  /** Copies the current CU defaults onto a frozen copy of a stage. ContentUnderstanding resolves the scope itself on
+    * every call, but the frozen copy keeps these settings and ignores later scope changes, also after save and load.
+    * Its key is a fallback: a token, custom authorization header, or row credential wins, even one set later.
+    * Applying a scope to a frozen copy again fills its unset settings and keeps it frozen.
+    * Never provisions or alters a Foundry resource.
+    */
   def applyTo[T <: CognitiveServicesBaseNoHandler with HasCognitiveServiceInput](stage: T): T = {
     require(api == "content_understanding", "applyTo is only needed for content_understanding defaults")
-    AIDefaults.applyContent(stage)
+    val result = AIDefaults.applyContent(stage)
+    result.set(result.getParam("aiDefaultsFrozen"), true)
   }
 }

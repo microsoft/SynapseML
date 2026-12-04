@@ -125,6 +125,11 @@ Explicit Entra authentication is available through `setAADToken` or
 your CU resource. The connector does not refresh tokens, provision identities,
 or borrow Fabric or global OpenAI credentials.
 
+To set the endpoint, key, analyzer, and other request settings once per session,
+use the `content_understanding` scope in
+[AI Defaults](AI%20Defaults.md#foundry-content-understanding). Settings on the
+stage win, and saving a stage never captures those defaults.
+
 Credential and header values must fit Latin-1 and cannot contain control
 characters other than tab.
 Custom header names must be valid HTTP tokens and cannot be `Host`,
@@ -602,9 +607,10 @@ and concurrent tasks per executor, or lower the response bound and concurrency.
 
 `createAnalyzer` and `getAnalyzer` are eager driver calls, never implicit parts
 of `transform`. They require scalar configuration and return raw analyzer JSON.
-`createAnalyzer` additionally requires an explicitly set `analyzerId`; an unset
-or cleared ID is rejected before any HTTP request. `getAnalyzer` can still read
-the default `prebuilt-read` analyzer.
+`createAnalyzer` additionally requires an `analyzerId` set on the stage or in the
+`content_understanding` AI defaults scope; an unset or cleared ID is rejected
+before any HTTP request. `getAnalyzer` can still read the default
+`prebuilt-read` analyzer.
 
 New CU saves preserve Spark's distinction between explicit settings and defaults,
 so copying, saving, and loading an unset or cleared ID does not authorize creation.
