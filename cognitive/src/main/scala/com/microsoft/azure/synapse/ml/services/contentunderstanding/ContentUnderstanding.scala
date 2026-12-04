@@ -27,7 +27,7 @@ import org.apache.spark.ml.{ComplexParamsReadable, ComplexParamsWritable, Namesp
 import org.apache.spark.sql.functions.{coalesce, col, lit, struct, udf, when}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{BinaryType, BooleanType, DataType, MapType, StringType, StructField, StructType}
-import org.apache.spark.sql.{DataFrame, Dataset, Row}
+import org.apache.spark.sql.{DataFrame, Dataset, Row, SparkSession}
 import spray.json._
 
 import java.util.Base64
@@ -43,9 +43,24 @@ object ContentUnderstanding extends ComplexParamsReadable[ContentUnderstanding] 
   private[contentunderstanding] def withDefaults(stage: ContentUnderstanding): ContentUnderstanding =
     if (stage.get(stage.aiDefaultsFrozen).contains(true)) stage.copy(ParamMap.empty)
     else AIDefaults.applyContent(stage)
+
+  /** Reads the committed results of the durable run at outputPath, joined with their saved inputs. */
+  def loadOutput(spark: SparkSession, outputPath: String): DataFrame =
+    ContentUnderstandingOutput.loadOutput(spark, outputPath)
+
+  def getOutputStatus(spark: SparkSession, outputPath: String): ContentUnderstandingOutputStatus =
+    ContentUnderstandingOutput.getOutputStatus(spark, outputPath)
+
+  /** Releases a stopped application's ownership of the run so resume can continue it. */
+  def releaseOutputOwner(spark: SparkSession, outputPath: String,
+                         expectedOwnerToken: String, confirmStopped: Boolean): Unit =
+    ContentUnderstandingOutput.releaseOutputOwner(spark, outputPath, expectedOwnerToken, confirmStopped)
 }
 
-/** Lazy, one-document-per-row Content Understanding analysis with resumable operation handles.
+/** One-document-per-row Content Understanding analysis with resumable operation handles.
+  *
+  * transform is lazy unless outputPath is set; then it eagerly runs a resumable Delta journal that saves each
+  * operation handle before polling and each final result after it.
   *
   * Service failures are retained in the output struct and errorCol. A Running or NotStarted
   * response is not a completed result, even when the service has included an empty result object.
@@ -56,7 +71,8 @@ object ContentUnderstanding extends ComplexParamsReadable[ContentUnderstanding] 
   */
 class ContentUnderstanding(override val uid: String) extends CognitiveServicesBaseNoHandler(uid)
   with HasCognitiveServiceInput with HasInternalJsonOutputParser with HasAPIVersion
-  with ContentUnderstandingParams with ContentUnderstandingPython with ContentUnderstandingFabric {
+  with ContentUnderstandingParams with HasContentUnderstandingOutput with ContentUnderstandingPython
+  with ContentUnderstandingFabric {
 
   import ContentUnderstandingProtocol._
 
@@ -80,8 +96,11 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
   override def transform(dataset: Dataset[_]): DataFrame = {
     transferGlobalParamsToParamMap()
     val resolver = DatasetExtensions.resolverFor(dataset)
-    logTransform[DataFrame](buildInternalTransformer(dataset.schema, resolver).transform(dataset),
-      dataset.columns.length)
+    logTransform[DataFrame](if (isDefined(outputPath)) {
+      ContentUnderstandingOutput.transform(this, dataset.toDF())
+    } else {
+      buildInternalTransformer(dataset.schema, resolver).transform(dataset)
+    }, dataset.columns.length)
   }
 
   // OpenAI global URL/version/key settings are not credentials for this resource. Fabric's implicit endpoint and
@@ -273,6 +292,7 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
       schema: StructType,
       resolver: ColumnResolver = SQLConf.get.resolver): Unit = {
     validateConfiguration(resolver)
+    if (isDefined(outputPath)) ContentUnderstandingOutput.validateSettings(this, schema)
     val poll = getOperationMode == "poll"
     if (poll) {
       require(configured(operationLocation), "poll mode requires operationLocation or operationLocationCol.")
@@ -417,7 +437,8 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
     }))
   }
 
-  private def buildInternalTransformer(schema: StructType, resolver: ColumnResolver): PipelineModel = {
+  private[contentunderstanding] def buildInternalTransformer(schema: StructType,
+                                                             resolver: ColumnResolver): PipelineModel = {
     val snapshot = ContentUnderstanding.withDefaults(this)
     snapshot.validateInputSchema(schema, resolver)
     require(!schema.fieldNames.exists(name => resolver(name, snapshot.getOutputCol)) &&
