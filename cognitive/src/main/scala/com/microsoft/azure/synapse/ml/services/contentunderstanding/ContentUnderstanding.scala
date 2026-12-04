@@ -56,7 +56,7 @@ object ContentUnderstanding extends ComplexParamsReadable[ContentUnderstanding] 
   */
 class ContentUnderstanding(override val uid: String) extends CognitiveServicesBaseNoHandler(uid)
   with HasCognitiveServiceInput with HasInternalJsonOutputParser with HasAPIVersion
-  with ContentUnderstandingParams with ContentUnderstandingPython {
+  with ContentUnderstandingParams with ContentUnderstandingPython with ContentUnderstandingFabric {
 
   import ContentUnderstandingProtocol._
 
@@ -84,10 +84,9 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
       dataset.columns.length)
   }
 
-  // OpenAI global URL/version/key settings and Fabric MWC tokens are not credentials for this resource.
+  // OpenAI global URL/version/key settings are not credentials for this resource. Fabric's implicit endpoint and
+  // identity are handled by ContentUnderstandingFabric.
   override private[ml] def transferGlobalParamsToParamMap(): Unit = ()
-
-  override protected def getFabricFallbackAuthHeader(row: Row): Option[String] = None
 
   override protected def responseDataType: DataType =
     ContentUnderstandingOutputParser.ResponseSchema
@@ -113,9 +112,10 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
   private def configured(param: ServiceParam[_]): Boolean = get(param).orElse(getDefault(param)).isDefined
 
   private def validateConfiguration(resolver: ColumnResolver): Unit = {
-    require(isSet(url), "Content Understanding requires an explicit endpoint. " +
+    require(isSet(url) || usesFabricEndpoint, "Content Understanding requires an explicit endpoint outside Fabric. " +
       "Call setEndpoint(resourceRoot) or set one in the content_understanding AIDefaults scope.")
     validateEndpoint(getUrl)
+    validateFabricCredentials()
     require(!isSet(customUrlRoot), "customUrlRoot is not supported; use setEndpoint.")
     require(getConcurrency > 0, "concurrency must be positive.")
     val maxTimeout = Int.MaxValue.toDouble / MillisecondsPerSecond
@@ -159,7 +159,8 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
         FailureClassifier.authHeaderFingerprint(name, value)
       }.toSet,
       allAuthScalar = authParams.forall(isScalar),
-      retryThrottledRequests = getRetryThrottledRequests)
+      retryThrottledRequests = getRetryThrottledRequests,
+      fabricAuth = fabricAuth)
   }
 
   private def isScalar(param: ServiceParam[_]): Boolean =
@@ -289,6 +290,7 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
         getValueAnyOpt(row, param).foreach(validateValue(param, _))
       }
     }
+    validateFabricRowCredentials(row)
     if (poll) {
       require(getValueOpt(row, operationLocation).isDefined, "operationLocation cannot be null.")
     } else {
@@ -323,7 +325,9 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
   }
 
   private def buildUrl(path: String, query: Seq[(String, String)]): String = {
-    val builder = new URIBuilder(getUrl).setPath(path)
+    val builder = new URIBuilder(getUrl)
+    // Keep any gateway route in front of /contentunderstanding/analyzers, such as Fabric's workspace path.
+    builder.setPath(builder.getPath.stripSuffix(AnalyzersPath) + path)
     query.sortBy(_._1).foreach { case (name, value) => builder.setParameter(name, value) }
     builder.build().toString
   }
@@ -447,6 +451,8 @@ class ContentUnderstanding(override val uid: String) extends CognitiveServicesBa
 
   private def validateManagement(): Unit = {
     require(Option(TaskContext.get()).isEmpty, "Analyzer management is driver-only.")
+    require(!usesFabricEndpoint, "Fabric-managed Content Understanding supports analysis and polling, " +
+      "not analyzer management. Call setEndpoint with your own Foundry resource to manage analyzers.")
     validateConfiguration(SQLConf.get.resolver)
     (authParams ++ Seq(analyzerId, apiVersion)).foreach { param =>
       require(get(param).orElse(getDefault(param)).forall(_.isLeft),

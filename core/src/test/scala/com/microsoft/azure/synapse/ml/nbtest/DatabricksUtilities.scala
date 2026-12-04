@@ -256,6 +256,8 @@ object DatabricksUtilities {
   val CPUNotebooks: Seq[File] = ParallelizableNotebooks
     // Requires user-supplied CU resource/storage; covered by the loopback notebook test.
     .filterNot(_.getName == "Quickstart - Azure Content Understanding in Spark.ipynb")
+    // Requires a Fabric runtime with managed Content Understanding.
+    .filterNot(_.getName == "Quickstart - Content Understanding in Fabric.ipynb")
     .filterNot(_.getAbsolutePath.contains("Fine-tune"))
     .filterNot(_.getAbsolutePath.contains("GPU"))
     .filterNot(_.getAbsolutePath.contains("Phi Model"))
