@@ -1,7 +1,7 @@
 // Copyright (C) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License. See LICENSE in project root for information.
 
-package com.microsoft.azure.synapse.ml.services.ai
+package com.microsoft.azure.synapse.ml.services.durable
 
 import org.apache.hadoop.fs.Path
 
@@ -13,11 +13,10 @@ import scala.collection.mutable
 
 /**
   * Local Delta LogStores serialize rename-based commits within one JVM only. The kernel lock
-  * serializes this feature's control transactions across local drivers, including table creation.
+  * serializes a run's control transactions across local drivers, including table creation.
   * It is never an ownership lease: the durable owner survives both lock release and driver death.
   */
-private[ai] object AIPromptLocalTransaction {
-  val LockFile: String = ".aiprompt-control.lock"
+private[ml] object DurableLocalTransaction {
   private val LockPollMillis = 25L
 
   private case class LocalLock(lock: ReentrantLock, var users: Int)
@@ -33,7 +32,7 @@ private[ai] object AIPromptLocalTransaction {
     }
   }
 
-  def apply[T](path: String)(transaction: => T): T = try {
+  def apply[T](path: String, lockFile: String, label: String)(transaction: => T): T = try {
     val uri = new Path(path).toUri
     if (uri.getScheme == "file") {
       val root = Paths.get(uri)
@@ -47,13 +46,13 @@ private[ai] object AIPromptLocalTransaction {
       try {
         local.lock.lockInterruptibly()
         try {
-          val channel = FileChannel.open(canonical.resolve(LockFile),
+          val channel = FileChannel.open(canonical.resolve(lockFile),
             StandardOpenOption.CREATE, StandardOpenOption.WRITE)
           try {
             val lock = acquire(channel)
             try {
               if (Thread.currentThread().isInterrupted) {
-                throw new InterruptedException("AIPrompt control transaction interrupted before execution.")
+                throw new InterruptedException(s"$label control transaction interrupted before execution.")
               }
               transaction
             } finally lock.release()

@@ -460,9 +460,9 @@ class AIPromptOutputPreflightSuite extends AIPromptOutputTestBase {
       val root = path()
       val qualified = AIPromptDelta.qualify(spark, root)
       intercept[IllegalStateException] {
-        AIPromptLocalTransaction(qualified) { throw new IllegalStateException("before control write") }
+        AIPromptDelta.localTransaction(qualified) { throw new IllegalStateException("before control write") }
       }
-      assert(Files.exists(new File(root, AIPromptLocalTransaction.LockFile).toPath))
+      assert(Files.exists(new File(root, AIPromptDelta.spec.lockFile).toPath))
       assert(!new File(root, "_control").exists())
       assert(prompt(root, server).transform(Seq("hello").toDF("text")).count() == 1)
       assert(server.requests.get() == 1 && AIPrompt.getOutputStatus(spark, root).state == "complete")
@@ -477,7 +477,7 @@ class AIPromptOutputPreflightSuite extends AIPromptOutputTestBase {
     val pool = Executors.newFixedThreadPool(2)
     try {
       val first = pool.submit(new Callable[Int] {
-        override def call(): Int = AIPromptLocalTransaction(root.toUri.toString) {
+        override def call(): Int = AIPromptDelta.localTransaction(root.toUri.toString) {
           entered.countDown()
           assert(release.await(10, TimeUnit.SECONDS))
           1
@@ -487,7 +487,7 @@ class AIPromptOutputPreflightSuite extends AIPromptOutputTestBase {
       val second = pool.submit(new Callable[Int] {
         override def call(): Int = {
           secondStarted.countDown()
-          AIPromptLocalTransaction(root.resolve(".").toUri.toString) { 2 }
+          AIPromptDelta.localTransaction(root.resolve(".").toUri.toString) { 2 }
         }
       })
       assert(secondStarted.await(10, TimeUnit.SECONDS))
@@ -495,9 +495,9 @@ class AIPromptOutputPreflightSuite extends AIPromptOutputTestBase {
       release.countDown()
       assert(first.get(10, TimeUnit.SECONDS) == 1 && second.get(10, TimeUnit.SECONDS) == 2)
       intercept[IllegalStateException] {
-        AIPromptLocalTransaction(root.toUri.toString) { throw new IllegalStateException("transaction failed") }
+        AIPromptDelta.localTransaction(root.toUri.toString) { throw new IllegalStateException("transaction failed") }
       }
-      assert(AIPromptLocalTransaction(root.toUri.toString) { 3 } == 3)
+      assert(AIPromptDelta.localTransaction(root.toUri.toString) { 3 } == 3)
     } finally {
       release.countDown()
       pool.shutdownNow()

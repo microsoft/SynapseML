@@ -125,6 +125,11 @@ Explicit Entra authentication is available through `setAADToken` or
 your CU resource. The connector does not refresh tokens, provision identities,
 or borrow Fabric or global OpenAI credentials.
 
+To set the endpoint, key, analyzer, and other request settings once per session,
+use the `content_understanding` scope in
+[AI Defaults](AI%20Defaults.md#foundry-content-understanding). Settings on the
+stage win, and saving a stage never captures those defaults.
+
 Credential and header values must fit Latin-1 and cannot contain control
 characters other than tab.
 Custom header names must be valid HTTP tokens and cannot be `Host`,
@@ -602,9 +607,10 @@ and concurrent tasks per executor, or lower the response bound and concurrency.
 
 `createAnalyzer` and `getAnalyzer` are eager driver calls, never implicit parts
 of `transform`. They require scalar configuration and return raw analyzer JSON.
-`createAnalyzer` additionally requires an explicitly set `analyzerId`; an unset
-or cleared ID is rejected before any HTTP request. `getAnalyzer` can still read
-the default `prebuilt-read` analyzer.
+`createAnalyzer` additionally requires an `analyzerId` set on the stage or in the
+`content_understanding` AI defaults scope; an unset or cleared ID is rejected
+before any HTTP request. `getAnalyzer` can still read the default
+`prebuilt-read` analyzer.
 
 New CU saves preserve Spark's distinction between explicit settings and defaults,
 so copying, saving, and loading an unset or cleared ID does not authorize creation.
@@ -718,19 +724,26 @@ its own custom analyzer.
 
 ### Shared Foundry resource in CI
 
-The cognitive lane of the `PythonTests` build job runs the live GA suite against
+The cognitive lane of the `PythonTests` build job runs the live GA and preview suite against
 `synapseml-openai-3`, the same resource used for OpenAI validation. It uses
 `https://synapseml-openai-3.services.ai.azure.com` and reads only
 `openai-api-key-3` from the existing `mmlspark-build-keys` vault through the
-`SynapseML Build` service connection. No separate CU Foundry resource or copied
+`SynapseML OSS Build` service connection. No separate CU Foundry resource or copied
 credential is created.
 
-The shared account must expose the CU endpoint and support `prebuilt-read` with
-any required resource configuration already in place. OpenAI model access alone
+The shared account must expose the CU endpoint and support `prebuilt-read` plus
+the preview `prebuilt-layout` analyzer on `2026-06-01-preview`, with any required
+resource configuration already in place. OpenAI model access alone
 does not prove CU is enabled. An authorized resource administrator must verify
 that setup; the tests do not create accounts, deploy models, or change shared
 model defaults. The build identity needs permission to read the named vault
 secret.
+
+The live suite and semantic notebook run only when a verified PR diff changes
+CU-specific code, tests, docs, or notebooks. Shared-file changes alone, non-PR
+builds, and unverifiable diffs do not enable live CU. `fullTests` does not
+override this gate. Ordinary Python tests are unaffected; see
+the [CI selection rules](https://github.com/microsoft/SynapseML/blob/master/tools/ci/README.md#content-understanding-live-test-selection).
 
 The live step runs only in the cognitive lane, after the ordinary Python tests
 have prepared matching generated wrappers and JVM artifacts. Fork PR execution
@@ -739,8 +752,12 @@ just like the OpenAI tests; this change does not alter that policy. Missing
 credentials fail the step instead of silently skipping the suite. The step has
 no automatic test rerun because analysis requests are billable. Its separate
 `python-test-content-understanding-live.xml` report is published alongside the
-ordinary Python results. The preview case remains opt-in via
-`CONTENT_UNDERSTANDING_TEST_PREVIEW=1`; normal CI validates GA.
+ordinary Python results. CI sets `CONTENT_UNDERSTANDING_TEST_PREVIEW=1` to run
+the preview case alongside GA whenever the live suite is selected. Preview
+remains opt-in through that environment variable when running locally.
+The CI entry point, `tools/ci/run_content_understanding_e2e.py`, fails an opted-in
+run unless its fresh JUnit report shows the preview case passing; a skip is not
+a pass. Invoking pytest directly does not enforce this report check.
 
 A second step executes the semantic notebook's actual code cells with the same
 resource and credential, then repeats saved-handle recovery in a fresh Python

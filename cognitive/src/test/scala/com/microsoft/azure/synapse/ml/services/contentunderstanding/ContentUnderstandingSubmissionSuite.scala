@@ -7,6 +7,7 @@ import com.microsoft.azure.synapse.ml.core.test.base.TestBase
 import com.microsoft.azure.synapse.ml.io.http.{HeaderData, HTTPRequestData}
 import org.apache.http.client.methods.HttpGet
 import org.apache.http.conn.DnsResolver
+import org.apache.spark.ml.param.ParamMap
 import org.apache.spark.sql.{Dataset, Row}
 import org.apache.spark.sql.functions.{col, udf}
 import org.apache.spark.sql.types.{MapType, StringType, StructType}
@@ -242,6 +243,8 @@ class ContentUnderstandingSubmissionSuite extends TestBase {
       withReplies(Seq(ContentUnderstandingStubReply(if (fail) 400 else 200,
         if (fail) """{"error":{"message":"private-service-value"}}""" else ready))) { server =>
         val transformer = new ContentUnderstanding() {
+          // Management resolves AI defaults on a copy.
+          override def copy(extra: ParamMap): ContentUnderstanding = copyValues(new ContentUnderstanding(uid), extra)
           override protected def logBase(info: Map[String, String], featureName: Option[String]): Unit =
             events += ((info, featureName))
         }.setEndpoint(server.endpoint).setAnalyzerId("custom")
@@ -272,6 +275,8 @@ class ContentUnderstandingSubmissionSuite extends TestBase {
     val events = ArrayBuffer.empty[Map[String, String]]
     withReplies(Seq(ContentUnderstandingStubReply(200, """{"status":"ready"}"""))) { server =>
       val transformer = new ContentUnderstanding() {
+        // Management resolves AI defaults on a copy.
+        override def copy(extra: ParamMap): ContentUnderstanding = copyValues(new ContentUnderstanding(uid), extra)
         override protected def logBase(info: Map[String, String], featureName: Option[String]): Unit = {
           if (info.get("method").exists(Set("createAnalyzer", "getAnalyzer"))) {
             events += info
@@ -299,6 +304,8 @@ class ContentUnderstandingSubmissionSuite extends TestBase {
       val events = ArrayBuffer.empty[Map[String, String]]
       withReplies(Seq(ContentUnderstandingStubReply(200, """{"status":"ready"}"""))) { server =>
         val transformer = new ContentUnderstanding() {
+          // Management resolves AI defaults on a copy.
+          override def copy(extra: ParamMap): ContentUnderstanding = copyValues(new ContentUnderstanding(uid), extra)
           override protected def logBase(info: Map[String, String], featureName: Option[String]): Unit = {
             if (info.get("method").exists(Set("createAnalyzer", "getAnalyzer"))) {
               events += info
