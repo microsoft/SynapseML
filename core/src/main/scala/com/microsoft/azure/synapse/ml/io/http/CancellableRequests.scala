@@ -4,7 +4,7 @@
 package com.microsoft.azure.synapse.ml.io.http
 
 import org.apache.http.client.methods.HttpRequestBase
-import org.apache.spark.{TaskContext, TaskKilledException}
+import org.apache.spark.TaskKilledException
 import org.apache.spark.injections.TaskContextUtils
 import org.apache.spark.internal.Logging
 
@@ -22,7 +22,6 @@ private[http] object CancellableRequests extends Logging {
   private val PollNanos = TimeUnit.MILLISECONDS.toNanos(PollMillis)
   private val DrainSeconds = 5L
   private val DrainNanos = TimeUnit.SECONDS.toNanos(DrainSeconds)
-  private val Active = new ThreadLocal[Scope]()
   private lazy val CancellationMonitor = {
     val monitor = new ScheduledThreadPoolExecutor(1, (runnable: Runnable) => {
       val thread = Executors.defaultThreadFactory().newThread(runnable)
@@ -41,28 +40,32 @@ private[http] object CancellableRequests extends Logging {
       throw error
   }
 
-  def check(): Unit = {
+  private def checkThread(): Unit = {
     if (Thread.currentThread().isInterrupted) {
       throw new InterruptedException("HTTP request canceled")
     }
-    if (Option(Active.get()).exists(_.isCancelled)) {
+  }
+
+  def check(): Unit = {
+    checkThread()
+    if (RequestCancellation.current.isCancelled) {
       throw new CancellationException("HTTP request canceled")
     }
   }
 
   def withRequest[T](request: HttpRequestBase)(action: => T): T = {
-    val scope = Option(Active.get())
-    scope.foreach(_.requests.add(request))
-    try preserveInterruption {
-      check()
-      action
-    } finally scope.foreach(_.requests.remove(request))
+    RequestCancellation.current.withRegisteredRequest(request) {
+      preserveInterruption {
+        check()
+        action
+      }
+    }
   }
 
-  private class Scope(concurrency: Int) extends AutoCloseable {
+  private class Scope(concurrency: Int, owner: RequestCancellation)
+    extends RequestCancellation(owner.task) with AutoCloseable {
     val cancelled = new AtomicBoolean(false)
-    val requests = ConcurrentHashMap.newKeySet[HttpRequestBase]()
-    val context: Option[TaskContext] = Option(TaskContext.get())
+    private val requests = ConcurrentHashMap.newKeySet[HttpRequestBase]()
     private val pool = Executors.newFixedThreadPool(concurrency, (runnable: Runnable) => {
       val thread = Executors.defaultThreadFactory().newThread(runnable)
       thread.setName("synapseml-bounded-http-" + thread.getId)
@@ -75,26 +78,30 @@ private[http] object CancellableRequests extends Logging {
     private var abortWork: Option[FutureTask[Unit]] = None
     private var cancellationWatch: Option[ScheduledFuture[_]] = None
 
-    def isCancelled: Boolean = cancelled.get() || context.exists(_.isInterrupted())
+    override def isCancelled: Boolean = cancelled.get() || owner.isCancelled
+
+    override private[http] def canCancel: Boolean = true
+
+    override private[http] def withRegisteredRequest[T](request: HttpRequestBase)(action: => T): T = {
+      requests.add(request)
+      try action finally requests.remove(request)
+    }
 
     def observeCancellation(): Unit = synchronized {
       if (!closed) {
-        cancellationWatch = context.map { task =>
-          CancellationMonitor.scheduleWithFixedDelay(new Runnable {
-            override def run(): Unit = if (task.isInterrupted()) cancel()
-          }, PollMillis, PollMillis, TimeUnit.MILLISECONDS)
+        cancellationWatch = owner.watch(CancellationMonitor, PollMillis, PollMillis) {
+          cancel()
         }
       }
     }
 
     def checkTask(): Unit = {
-      check()
-      context.foreach { task =>
-        if (task.isInterrupted()) {
-          throw new TaskKilledException(TaskContextUtils.getKillReason(task).getOrElse("HTTP request task canceled"))
+      checkThread()
+      if (isCancelled) {
+        task.filter(_.isInterrupted()).foreach { context =>
+          val reason = TaskContextUtils.getKillReason(context).getOrElse("HTTP request task canceled")
+          throw new TaskKilledException(reason)
         }
-      }
-      if (cancelled.get()) {
         throw new CancellationException("HTTP request canceled")
       }
     }
@@ -103,11 +110,10 @@ private[http] object CancellableRequests extends Logging {
       checkTask()
       try pool.submit(new Callable[T] {
         override def call(): T = {
-          Active.set(Scope.this)
-          try {
+          RequestCancellation.withOwner(Scope.this) {
             check()
             action
-          } finally Active.remove()
+          }
         }
       }) catch {
         case error: RejectedExecutionException =>
@@ -207,8 +213,8 @@ private[http] object CancellableRequests extends Logging {
 
   def map[A, B](input: Iterator[A], concurrency: Int, timeout: Duration)
                (send: A => B): Iterator[B] with AutoCloseable = {
-    val scope = new Scope(concurrency)
-    scope.context.foreach(_.addTaskCompletionListener[Unit](_ => scope.close()))
+    val scope = new Scope(concurrency, RequestCancellation.current)
+    scope.task.foreach(_.addTaskCompletionListener[Unit](_ => scope.close()))
     scope.observeCancellation()
 
     def guarded[T](action: => T): T = try preserveInterruption(action) catch {
