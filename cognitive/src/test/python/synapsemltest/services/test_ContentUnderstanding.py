@@ -1915,6 +1915,40 @@ class TestContentUnderstanding(unittest.TestCase):
                 "Synthetic caf\u00e9 document".encode("utf-8"),
             )
 
+    def test_durable_output_methods_reach_the_jvm(self):
+        stage = self.analyzer().setParams(outputPath="unused", outputBatchSize=7)
+        stage._transfer_params_to_java()
+        self.assertEqual(stage._java_obj.getOutputPath(), "unused")
+        self.assertEqual(stage._java_obj.getOutputBatchSize(), 7)
+        self.assertEqual(ContentUnderstanding().getOutputBatchSize(), 100)
+        with self.assertRaisesRegex(ValueError, "Stop the previous Spark application"):
+            ContentUnderstanding.releaseOutputOwner(spark, "unused", "unused")
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "resume requires outputPath"
+        ):
+            self.analyzer().resume(spark)
+        with tempfile.TemporaryDirectory() as directory:
+            missing = os.path.join(directory, "run")
+            bridges = {
+                "loadOutput": lambda: ContentUnderstanding.loadOutput(spark, missing),
+                "getOutputStatus": lambda: ContentUnderstanding.getOutputStatus(
+                    spark, missing
+                ),
+                "releaseOutputOwner": lambda: ContentUnderstanding.releaseOutputOwner(
+                    spark, missing, "t", confirmStopped=True
+                ),
+            }
+            for name, call in bridges.items():
+                with self.subTest(method=name):
+                    # Each bridge reaches the JVM, which then requires Delta.
+                    with self.assertRaisesRegex(
+                        Exception,
+                        "caller-configured Delta runtime|Delta Spark extension",
+                    ):
+                        call()
+            self.assertFalse(os.path.exists(missing))
+        self.assertEqual(self.requests, [])
+
 
 if __name__ == "__main__":
     unittest.main()

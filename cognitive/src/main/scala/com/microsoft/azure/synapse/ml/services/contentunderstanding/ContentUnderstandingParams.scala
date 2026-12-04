@@ -304,6 +304,46 @@ private[contentunderstanding] trait ContentUnderstandingPython extends Wrappable
       |    '''Get the current scalar analyzer definition from the service.'''
       |    self._transfer_params_to_java()
       |    return self._java_obj.getAnalyzer()
+      |""".stripMargin + durableMethods
+  }
+
+  private def durableMethods: String = {
+    val bridge = "spark._jvm." + classOf[ContentUnderstanding].getName
+    s"""
+      |def resume(self, spark):
+      |    '''Continue the unowned durable run at outputPath and return its output.
+      |
+      |    Documents with a saved submission are never submitted again. Saved
+      |    operation handles are polled with this stage's credentials.
+      |    '''
+      |    from pyspark.sql import DataFrame
+      |    self._transfer_params_to_java()
+      |    return DataFrame(self._java_obj.resume(spark._jsparkSession), spark)
+      |
+      |@staticmethod
+      |def loadOutput(spark, outputPath):
+      |    '''Read committed durable results joined with their saved inputs, without service calls.'''
+      |    from pyspark.sql import DataFrame
+      |    return DataFrame($bridge.loadOutput(spark._jsparkSession, outputPath), spark)
+      |
+      |@staticmethod
+      |def getOutputStatus(spark, outputPath):
+      |    '''Read durable run counts and ownership without service calls.
+      |
+      |    ``isComplete`` means every document has a saved result; ``allSucceeded``
+      |    also requires no row errors. Neither proves that a stopped application
+      |    has quiesced. Stop it before releasing its exact owner token.
+      |    '''
+      |    import json
+      |    status = $bridge.getOutputStatus(spark._jsparkSession, outputPath)
+      |    return json.loads(status.toJson())
+      |
+      |@staticmethod
+      |def releaseOutputOwner(spark, outputPath, expectedOwnerToken, confirmStopped=False):
+      |    '''Release a stopped application's ownership so resume can continue the run.'''
+      |    if confirmStopped is not True:
+      |        raise ValueError("Stop the previous Spark application and set confirmStopped=True")
+      |    $bridge.releaseOutputOwner(spark._jsparkSession, outputPath, expectedOwnerToken, True)
       |""".stripMargin
   }
 }

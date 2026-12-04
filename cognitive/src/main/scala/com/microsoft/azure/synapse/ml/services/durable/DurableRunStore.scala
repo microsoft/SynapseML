@@ -336,9 +336,9 @@ private[ml] class DurableRunStore(val spec: DurableRunSpec) {
     next(ledger(spark, path, manifest, name, schema))
   }
 
-  // Previous actions finished successfully; preparation only builds the next lazy plan.
-  private def releaseOnFailure[T](spark: SparkSession, path: String, manifest: DurableRunManifest,
-                                  token: String)(prepare: => T): T = try prepare catch {
+  /** Runs preparation that sends no requests after earlier actions finished, releasing ownership on failure. */
+  def releaseOnFailure[T](spark: SparkSession, path: String, manifest: DurableRunManifest,
+                          token: String)(prepare: => T): T = try prepare catch {
     case NonFatal(error) if !Thread.currentThread().isInterrupted =>
       try release(spark, path, manifest, token) catch {
         case releaseError: InterruptedException =>
