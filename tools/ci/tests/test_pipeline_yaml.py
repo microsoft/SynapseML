@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tools.ci.e2e_impact import CU_OUTPUT
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BUILD_SBT = REPO_ROOT / "build.sbt"
 PIPELINE = REPO_ROOT / "pipeline.yaml"
@@ -107,86 +109,31 @@ def test_pipeline_and_templates_parse():
         assert yaml.safe_load(tpl.read_text()) is not None, f"{tpl} failed to parse"
 
 
-def test_cu_diagnostic_mode_skips_every_normal_job():
+def test_build_has_no_cu_resource_setup_or_diagnostic_only_mode():
     data = yaml.safe_load(_pipeline_text())
-    parameter = next(
-        p for p in data["parameters"] if p["name"] == "diagnoseContentUnderstanding"
-    )
-    assert parameter["default"] is False
     jobs = {job["job"]: job for job in _jobs(data["jobs"])}
-    diagnostic = jobs["ContentUnderstandingDiagnostic"]
-    assert diagnostic["condition"] == (
-        "eq('${{ parameters.diagnoseContentUnderstanding }}', true)"
-    )
-    for name, job in jobs.items():
-        if name == "ContentUnderstandingDiagnostic":
-            continue
-        if name in ("CIHelpers", "BuildAndCacheSbt"):
-            assert job["condition"] == (
-                "ne('${{ parameters.diagnoseContentUnderstanding }}', true)"
-            )
-        else:
-            dependencies = job["dependsOn"]
-            if isinstance(dependencies, str):
-                dependencies = [dependencies]
-            assert "BuildAndCacheSbt" in dependencies
-            assert "succeeded()" in job.get("condition", "succeeded()")
-            for key, branch in job.items():
-                if key.startswith("${{") and "condition" in branch:
-                    assert "succeeded()" in branch["condition"]
-    credentials = next(
-        step for step in diagnostic["steps"] if step.get("task") == "AzureKeyVault@2"
-    )
-    original = next(
-        step
-        for step in jobs["PythonTests"]["steps"]
-        if step.get("displayName") == "Fetch shared Foundry key for CU"
-    )
-    assert credentials["inputs"] == original["inputs"]
-    assert not any("template" in step for step in diagnostic["steps"])
-    request = next(
-        step
-        for step in diagnostic["steps"]
-        if step.get("bash") == "python3 -m tools.ci.diagnose_content_understanding"
-    )
-    assert request["bash"] == "python3 -m tools.ci.diagnose_content_understanding"
-    assert request["env"]["CONTENT_UNDERSTANDING_API_KEY"] == "$(openai-api-key-3)"
-    inspection = next(
-        step for step in diagnostic["steps"] if step.get("task") == "AzureCLI@2"
-    )
-    assert (
-        "parameters.inspectContentUnderstandingDeployments" in inspection["condition"]
-    )
-    assert "account deployment list" in inspection["inputs"]["inlineScript"]
-    assert "create" not in inspection["inputs"]["inlineScript"]
-    assert "ne('${{ parameters.inspectContentUnderstandingDeployments }}', true)" in (
-        request["condition"]
-    )
-    setup = next(
-        step
-        for step in diagnostic["steps"]
-        if step.get("displayName") == "Configure and verify missing CU model defaults"
-    )
-    assert (
-        next(
-            p
-            for p in data["parameters"]
-            if p["name"] == "configureContentUnderstandingDefaults"
-        )["default"]
-        is False
-    )
-    assert setup["condition"] == (
-        "and(succeeded(), eq('${{ parameters.configureContentUnderstandingDefaults }}', true), "
-        "ne('${{ parameters.inspectContentUnderstandingDeployments }}', true))"
-    )
-    assert diagnostic["steps"].index(inspection) < diagnostic["steps"].index(setup)
-    assert diagnostic["steps"].index(setup) < diagnostic["steps"].index(request)
-    assert "parameters.configureContentUnderstandingDefaults" in inspection["condition"]
+    assert "ContentUnderstandingDiagnostic" not in jobs
+    for removed in (
+        "diagnoseContentUnderstanding",
+        "inspectContentUnderstandingDeployments",
+        "configureContentUnderstandingDefaults",
+        "diagnose_content_understanding",
+        "cu-analyzer-diagnostic",
+    ):
+        assert removed not in _pipeline_text()
+    for name in ("CIHelpers", "BuildAndCacheSbt"):
+        assert jobs[name].get("condition", "succeeded()") == "succeeded()"
 
 
 def test_cu_live_validation_reuses_shared_foundry_and_existing_pr_approval():
     data = yaml.safe_load(_pipeline_text())
     job = next(job for job in _jobs(data["jobs"]) if job["job"] == "PythonTests")
+    assert job["dependsOn"] == "BuildAndCacheSbt"
+    assert job["variables"][CU_OUTPUT] == (
+        "$[ dependencies.BuildAndCacheSbt.outputs" f"['detectTestImpact.{CU_OUTPUT}'] ]"
+    )
+    assert CU_OUTPUT not in job["condition"]
+    assert all(CU_OUTPUT not in leg for leg in job["strategy"]["matrix"].values())
     steps = job["steps"]
     credentials = next(
         step
@@ -220,6 +167,9 @@ def test_cu_live_validation_reuses_shared_foundry_and_existing_pr_approval():
         for step in steps
         if step.get("displayName") == "Publish Content Understanding notebook evidence"
     )
+    published_tests = next(
+        step for step in steps if step.get("task") == "PublishTestResults@2"
+    )
     assert steps.index(packaging) < steps.index(snapshot) < steps.index(ordinary)
     assert "sbt publishM2" in packaging["bash"]
     assert (
@@ -228,18 +178,29 @@ def test_cu_live_validation_reuses_shared_foundry_and_existing_pr_approval():
     )
     assert steps.index(ordinary) < steps.index(credentials) < steps.index(live)
     assert steps.index(live) < steps.index(notebook) < steps.index(evidence)
+    assert steps.index(notebook) < steps.index(published_tests)
+    assert published_tests["condition"] == "succeededOrFailed()"
+    assert published_tests["inputs"]["failTaskOnFailedTests"] is True
+    assert published_tests["inputs"]["testResultsFiles"] == "**/python-test-*.xml"
     assert credentials["inputs"] == {
         "azureSubscription": "SynapseML OSS Build",
         "keyVaultName": "mmlspark-build-keys",
         "SecretsFilter": "openai-api-key-3",
     }
     for step in (snapshot, credentials, live, notebook):
-        condition = step["condition"]
-        assert "succeeded()" in condition
-        assert "eq(variables['PACKAGE'], 'cognitive')" in condition
-        assert "System.PullRequest.IsFork" not in condition
+        assert step["condition"] == (
+            "and(succeeded(), eq(variables['PACKAGE'], 'cognitive'), "
+            f"eq(variables['{CU_OUTPUT}'], 'true'))"
+        )
         assert not step.get("continueOnError", False)
+    assert [
+        step
+        for step in steps
+        if CU_OUTPUT in yaml.safe_dump(step)
+        or "detectTestImpact" in yaml.safe_dump(step)
+    ] == [snapshot, credentials, live, notebook]
     assert live["env"]["CONTENT_UNDERSTANDING_API_KEY"] == "$(openai-api-key-3)"
+    assert live["env"]["CONTENT_UNDERSTANDING_TEST_PREVIEW"] == "1"
     assert live["env"]["CONTENT_UNDERSTANDING_ENDPOINT"] == (
         "https://synapseml-openai-3.services.ai.azure.com"
     )
@@ -417,9 +378,7 @@ def test_prewarm_job_present():
     assert "BuildAndCacheSbt" in jobs
     assert "BuildAndCacheCondaEnv" not in jobs
     prewarm = jobs["BuildAndCacheSbt"]
-    assert prewarm["condition"] == (
-        "ne('${{ parameters.diagnoseContentUnderstanding }}', true)"
-    ), "prewarm must run except in the build-free diagnostic mode"
+    assert prewarm.get("condition", "succeeded()") == "succeeded()"
     cache_steps = [
         step
         for step in prewarm["steps"]
