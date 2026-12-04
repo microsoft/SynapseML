@@ -48,7 +48,8 @@ object FabricTestConstants {
 
   /**
    * Resolves the integration workspace ID at runtime by querying the Fabric API.
-   * Looks for a workspace named "{INTEGRATION_WORKSPACE_PREFIX} {INTEGRATION_USERNAME}".
+   * Looks for a workspace named "{INTEGRATION_WORKSPACE_PREFIX} {INTEGRATION_USERNAME}" and sets its default
+   * Fabric runtime to the one this Spark build needs (see FabricWorkspaceRuntime).
    */
   def getIntegrationWorkspaceId(): String = {
     val client = FabricAuthenticatedHttpClient(INTEGRATION_APP_ID, INTEGRATION_REDIRECT_URI)
@@ -65,6 +66,12 @@ object FabricTestConstants {
       case Some(workspace) =>
         val workspaceId = workspace.fields("id").convertTo[String]
         println(s"Resolved integration workspace: '$expectedWorkspaceName' -> $workspaceId")
+        // A recreated workspace starts on the default runtime, so check it on every run.
+        FabricWorkspaceRuntime.align(
+          workspaceId,
+          org.apache.spark.SPARK_VERSION,
+          client.getRequest,
+          (uri, body) => client.patchRequest(uri, body))
         workspaceId
       case None =>
         val availableNames = workspaces.flatMap(

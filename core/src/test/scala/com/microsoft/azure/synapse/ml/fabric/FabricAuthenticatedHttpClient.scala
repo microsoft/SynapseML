@@ -60,4 +60,11 @@ class FabricAuthenticatedHttpClient(clientId: String, redirectUri: String) {
     patchRequest.setEntity(new StringEntity(requestBody))
     sendAndParseJson(patchRequest)
   }
+
+  def patchRequest(uri: String, requestBody: String): JsValue = {
+    val patchRequest = new HttpPatch(uri)
+    setRequestContentTypeAndAuthorization(patchRequest)
+    patchRequest.setEntity(new StringEntity(requestBody))
+    sendAndParseJson(patchRequest)
+  }
 }
