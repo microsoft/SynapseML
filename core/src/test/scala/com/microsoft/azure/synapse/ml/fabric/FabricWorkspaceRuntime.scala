@@ -11,6 +11,7 @@ import spray.json._
  * Spark job definitions run on the workspace's default runtime; the SparkVersion field in their payload doesn't
  * select one. New workspaces default to Runtime 2.0 (Spark 4.1, Scala 2.13), which can't load this build's
  * Scala 2.12 packages, so a recreated test workspace fails every notebook with NoSuchMethodError.
+ * Spark 3.5 builds (master) need Runtime 1.3, and Spark 4.1 builds (the spark4.1 branch) need Runtime 2.0.
  *
  * @see https://learn.microsoft.com/en-us/fabric/data-engineering/runtime-2-0
  * @see https://learn.microsoft.com/en-us/rest/api/fabric/spark/workspace-settings/update-spark-settings
@@ -19,6 +20,7 @@ private[ml] object FabricWorkspaceRuntime {
 
   def expectedRuntime(sparkVersion: String): String = sparkVersion.split("\\.").take(2).mkString(".") match {
     case "3.5" => "1.3"
+    case "4.1" => "2.0"
     case version => throw new IllegalArgumentException(s"No Fabric runtime mapping for Spark $version")
   }
 

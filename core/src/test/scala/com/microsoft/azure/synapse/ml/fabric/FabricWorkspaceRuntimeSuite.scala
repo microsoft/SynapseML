@@ -41,9 +41,16 @@ class FabricWorkspaceRuntimeSuite extends AnyFunSuite {
     assert(FabricWorkspaceRuntime.expectedRuntime("3.5") === "1.3")
   }
 
+  test("Spark 4.1 builds run on Fabric Runtime 2.0") {
+    assert(FabricWorkspaceRuntime.expectedRuntime("4.1.1") === "2.0")
+    val workspace = new FakeWorkspace(settings(""""environment":{"name":"","runtimeVersion":"1.3"},"""))
+    assert(workspace.align("4.1.1") === Some("1.3"))
+    assert(workspace.patches === Seq(uri -> """{"environment":{"name":"","runtimeVersion":"2.0"}}""".parseJson))
+  }
+
   test("Spark versions without a runtime mapping fail before any request") {
     val workspace = new FakeWorkspace(settings(""""environment":{"name":"","runtimeVersion":"2.0"},"""))
-    Seq("4.1.1", "3.4.1", "35").foreach { version =>
+    Seq("4.0.1", "3.4.1", "35").foreach { version =>
       val error = intercept[IllegalArgumentException](workspace.align(version))
       assert(error.getMessage.contains("No Fabric runtime mapping"))
     }
