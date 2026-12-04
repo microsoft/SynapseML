@@ -48,17 +48,13 @@ private[ml] trait SingleThreadedClient extends BaseClient {
 }
 
 object AsyncClient {
-  private val Owner = new ThreadLocal[TaskContext]()
-
   private[ml] def currentTaskContext: Option[TaskContext] =
-    Option(Owner.get()).orElse(Option(TaskContext.get()))
+    RequestCancellation.current.task
 
   private[ml] def isTaskCancelled: Boolean =
-    currentTaskContext.exists(task => task.isInterrupted() || task.isCompleted())
+    RequestCancellation.current.isCancelled
 
-  private def withTaskContext[T](task: Option[TaskContext])(body: => T): T = {
-    val previous = Owner.get()
-    task.foreach(Owner.set)
+  private def withOwner[T](owner: RequestCancellation)(body: => T): T = RequestCancellation.withOwner(owner) {
     try {
       if (isTaskCancelled) throw new CancellationException("The owning Spark task has ended.")
       body
@@ -67,8 +63,6 @@ object AsyncClient {
         // InterruptedException otherwise escapes Future without completing its promise.
         Thread.interrupted()
         throw new CancellationException("The asynchronous request was interrupted.").initCause(error)
-    } finally {
-      if (previous == null) Owner.remove() else Owner.set(previous)
     }
   }
 }
@@ -82,9 +76,9 @@ abstract class AsyncClient(val concurrency: Int,
 
   override def sendRequestsWithContext
   (requests: Iterator[RequestWithContext]): Iterator[ResponseWithContext] = {
-    val task = AsyncClient.currentTaskContext
+    val owner = RequestCancellation.current
     val futureResponses = requests.map(r => Future {
-      AsyncClient.withTaskContext(task) {
+      AsyncClient.withOwner(owner) {
         sendRequestWithContext(r)
       }
     }(ExecutionContext.global)

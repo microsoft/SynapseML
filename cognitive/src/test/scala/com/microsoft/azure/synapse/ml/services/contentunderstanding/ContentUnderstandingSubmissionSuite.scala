@@ -7,6 +7,7 @@ import com.microsoft.azure.synapse.ml.core.test.base.TestBase
 import com.microsoft.azure.synapse.ml.io.http.{HeaderData, HTTPRequestData}
 import org.apache.http.client.methods.HttpGet
 import org.apache.http.conn.DnsResolver
+import org.apache.spark.TaskContextTestSupport
 import org.apache.spark.ml.param.ParamMap
 import org.apache.spark.sql.{Dataset, Row}
 import org.apache.spark.sql.functions.{col, udf}
@@ -28,6 +29,22 @@ private[contentunderstanding] object ContentUnderstandingSubmissionSuite {
 class ContentUnderstandingSubmissionSuite extends TestBase {
   import ContentUnderstandingFixtures.{Accepted, LocationPath, Running, Succeeded}
   import ContentUnderstandingStub.withReplies
+
+  test("task completion aborts the CU request before its operation deadline") {
+    val context = new TaskContextTestSupport.ControlledContext(() => ())
+    val aborted = new CountDownLatch(1)
+    val request = new HttpGet("https://unused.invalid") {
+      override def abort(): Unit = aborted.countDown()
+    }
+    val deadline = TaskContextTestSupport.withContext(context) {
+      ContentUnderstandingProtocol.DeadlineControl.schedule(request, TimeUnit.MINUTES.toMillis(1))
+    }
+    try {
+      context.complete()
+      assert(aborted.await(5, TimeUnit.SECONDS))
+      assert(!deadline.future.isDone)
+    } finally ContentUnderstandingProtocol.DeadlineControl.release(request, deadline)
+  }
 
   private def stage(server: ContentUnderstandingStub): ContentUnderstanding =
     new ContentUnderstanding().setEndpoint(server.endpoint).setOutputCol("result").setErrorCol("error")

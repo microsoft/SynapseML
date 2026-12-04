@@ -4,7 +4,9 @@
 package com.microsoft.azure.synapse.ml.io.http
 
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
+import org.apache.spark.TaskContextTestSupport
 
+import java.util.concurrent.CancellationException
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration._
 
@@ -145,6 +147,36 @@ class VerifyClients extends TestBase {
     implicit val ec: ExecutionContext = ExecutionContext.global
     val client = new TestAsyncClient(2, 45.seconds)
     assert(client.timeout === 45.seconds)
+  }
+
+  test("bounded workers propagate their Spark owner to asynchronous requests") {
+    implicit val ec: ExecutionContext = ExecutionContext.global
+    val context = new TaskContextTestSupport.ControlledContext(() => ())
+    val client = new TestAsyncClient(1, 5.seconds) {
+      override protected def sendRequestWithContext(request: RequestWithContext): ResponseWithContext = {
+        assert(AsyncClient.currentTaskContext.contains(context))
+        super.sendRequestWithContext(request)
+      }
+    }
+    val results = TaskContextTestSupport.withContext(context) {
+      CancellableRequests.map(Iterator.single("a"), 1, 5.seconds) { value =>
+        client.sendRequestsWithContext(Iterator(client.RequestWithContext(Some(value), None))).next().response
+      }
+    }
+    try assert(results.next().contains("async-a")) finally {
+      results.close()
+      context.complete()
+    }
+  }
+
+  test("deferred async requests cannot start after their bounded owner closes without a Spark task") {
+    implicit val ec: ExecutionContext = ExecutionContext.global
+    val client = new TestAsyncClient(1, 5.seconds)
+    val results = CancellableRequests.map(Iterator.single("a"), 1, 5.seconds) { value =>
+      client.sendRequestsWithContext(Iterator(client.RequestWithContext(Some(value), None)))
+    }
+    val deferred = try results.next() finally results.close()
+    intercept[CancellationException](deferred.next())
   }
 
   // Test RequestWithContext and ResponseWithContext

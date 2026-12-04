@@ -4,8 +4,8 @@
 package com.microsoft.azure.synapse.ml.services.contentunderstanding
 
 import com.microsoft.azure.synapse.ml.core.schema.SparkBindings
-import com.microsoft.azure.synapse.ml.io.http.{AsyncClient, HTTPRequestData, HTTPResponseData, HTTPSchema,
-  RequestLineData}
+import com.microsoft.azure.synapse.ml.io.http.{HTTPRequestData, HTTPResponseData, HTTPSchema,
+  RequestCancellation, RequestLineData}
 import com.microsoft.azure.synapse.ml.io.http.HandlingUtils.HandlerFunc
 import com.microsoft.azure.synapse.ml.services.contentunderstanding.ContentUnderstandingTransport.{
   WireResponse, admissionRejected}
@@ -126,14 +126,9 @@ private[contentunderstanding] object ContentUnderstandingProtocol {
           request.abort()
         }
       }, delayMs, TimeUnit.MILLISECONDS)
-      val cancellation = AsyncClient.currentTaskContext.map { owner =>
-        DeadlineExecutor.scheduleWithFixedDelay(new Runnable {
-          override def run(): Unit = {
-            if ((owner.isInterrupted() || owner.isCompleted()) && fired.compareAndSet(false, true)) {
-              request.abort()
-            }
-          }
-        }, 0L, ContentUnderstandingBudget.CancellationPollMs, TimeUnit.MILLISECONDS)
+      val cancellation = RequestCancellation.current.watch(
+        DeadlineExecutor, 0L, ContentUnderstandingBudget.CancellationPollMs) {
+        if (fired.compareAndSet(false, true)) request.abort()
       }
       Deadline(future, fired, cancellation)
     }
@@ -250,7 +245,7 @@ private[contentunderstanding] object ContentUnderstandingProtocol {
   }
 
   private[contentunderstanding] def checkInterrupted(): Unit = {
-    if (AsyncClient.isTaskCancelled) {
+    if (RequestCancellation.current.isCancelled) {
       throw new CancellationException("The owning Spark task has ended.")
     }
     if (Thread.currentThread().isInterrupted) {
