@@ -5,9 +5,10 @@ package com.microsoft.azure.synapse.ml.services.ai
 
 import com.microsoft.azure.synapse.ml.build.BuildInfo
 import com.microsoft.azure.synapse.ml.io.http.ErrorUtils
+import com.microsoft.azure.synapse.ml.services.durable.{DurableLedger, DurableRunManifest, DurableRunStore}
 import com.microsoft.azure.synapse.ml.services.openai.UsageUtils
 import org.apache.spark.ml.param.Param
-import org.apache.spark.sql.{DataFrame, Row, SparkSession}
+import org.apache.spark.sql.{DataFrame, SparkSession}
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.internal.SQLConfInjections
 import org.apache.spark.sql.types.{DataType, StringType, StructType}
@@ -15,10 +16,8 @@ import spray.json._
 
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import java.util.{Collections, Locale, UUID}
-import scala.annotation.tailrec
+import java.util.{Locale, UUID}
 import scala.util.Try
-import scala.util.control.NonFatal
 
 /** Counts describe terminal outcomes, not exactly-once execution of external model requests.
   * `isComplete` means every input row has a committed outcome; `allSucceeded` additionally requires no row errors.
@@ -56,6 +55,7 @@ private[ai] object AIPromptOutput {
     "rawResponseCol" -> StringType, "responseIdCol" -> StringType)
   private val AuthParams = Set("subscriptionKey", "AADToken", "CustomAuthHeader")
   private val StorageParams = Set("outputPath", "outputBatchSize")
+  private val Results = "results"
   private val AutomaticBatchPartitions = 200
   private val SQLSemanticKeys = Set(
     "spark.sql.session.timeZone", "spark.sql.caseSensitive", "spark.sql.timestampType",
@@ -84,7 +84,7 @@ private[ai] object AIPromptOutput {
     prompt.extractParamMap().toSeq.filter(p => SavedBindings(p.param.name) && enabledOutput(prompt, p.param.name))
       .map(p => p.param.name -> p.value.asInstanceOf[String]).toMap
 
-  private def readBindings(manifest: AIPromptManifest): Map[String, String] = {
+  private def readBindings(manifest: DurableRunManifest): Map[String, String] = {
     val bindings = AIJson.objectString(manifest.bindings).fields.map { case (name, value) =>
       require(SavedBindings(name), "Unknown AIPrompt stored output binding.")
       val column = value match {
@@ -196,7 +196,7 @@ private[ai] object AIPromptOutput {
       }
     }.toMap
     val content = canonical(JsObject(
-      "format" -> JsNumber(AIPromptDelta.FormatVersion),
+      "format" -> JsNumber(DurableRunStore.FormatVersion),
       "libraryVersion" -> JsString(BuildInfo.version),
       "sparkVersion" -> JsString(spark.version),
       "stageClass" -> JsString(prompt.getClass.getName),
@@ -215,7 +215,7 @@ private[ai] object AIPromptOutput {
   }
 
   private def requireMatchingConfiguration(prompt: AIPrompt, spark: SparkSession,
-                                            manifest: AIPromptManifest): Unit = {
+                                            manifest: DurableRunManifest): Unit = {
     require(manifest.libraryVersion == BuildInfo.version && manifest.sparkVersion == spark.version,
       "AIPrompt resume build or Spark runtime does not match the saved run. " +
         "Restore the original SynapseML build and Spark runtime, or use loadOutput to read committed results.")
@@ -249,44 +249,32 @@ private[ai] object AIPromptOutput {
     val key = "_aiprompt_row_" + UUID.randomUUID().toString.replace("-", "")
     require(!(inputSchema.fieldNames ++ outputSchema.fieldNames).exists(_.equalsIgnoreCase(key)),
       "AIPrompt internal row key conflicts with an input or output column.")
-    val manifest = AIPromptManifest(UUID.randomUUID().toString, BuildInfo.version, spark.version,
+    val manifest = DurableRunManifest(UUID.randomUUID().toString, BuildInfo.version, spark.version,
       fingerprint(effective, inputSchema, outputSchema, spark), AIPromptStorageCodec.schemaJson(inputSchema),
       AIPromptStorageCodec.schemaJson(outputSchema),
       JsObject(bindings(effective).map { case (name, value) => name -> JsString(value) }).compactPrint,
-      key, "initializing", None, None, Some(token))
+      key, "initializing", None, None, Some(token))(AIPromptDelta.spec)
     effective.validateDurableInput(dataset.schema, spark)
     val keyed = dataset.select(monotonically_increasing_id().as(key) +: dataset.columns
       .map(AIPromptDelta.column): _*)
     val encoded = AIPromptStorageCodec.encode(keyed, manifest.keyed(inputSchema))
     AIPromptDelta.create(spark, path, manifest, () => event("before_control_create"))
     event("control_created")
-    encoded.write.format("delta").mode("errorifexists").save(AIPromptDelta.child(path, "_input"))
+    AIPromptDelta.writeInput(path, encoded)
     event("input_committed")
     val ready = initializeResults(effective, spark, path, manifest, token, event)
     execute(effective, spark, path, ready, token, event)
   }
 
-  private def initializeResults(prompt: AIPrompt, spark: SparkSession, path: String, manifest: AIPromptManifest,
-                                token: String, event: String => Unit): AIPromptManifest = {
-    val (inputVersion, snapshot) = AIPromptDelta.latest(spark, path, "_input")
-    AIPromptDelta.validateSchema(snapshot, manifest.keyed(manifest.inputType))
-    if (inputVersion > 0L) {
-      // The new table starts at version 0; automatic compaction may commit before this read.
-      val changes = spark.sql(s"DESCRIBE HISTORY ${AIPromptDelta.table(path, "_input")}")
-        .filter(col("version") > 0L && col("version") <= inputVersion &&
-          !col("operation").eqNullSafe(lit("OPTIMIZE")))
-      require(changes.take(1).isEmpty, "The immutable AIPrompt input snapshot has been modified.")
-    }
+  private def initializeResults(prompt: AIPrompt, spark: SparkSession, path: String, manifest: DurableRunManifest,
+                                token: String, event: String => Unit): DurableRunManifest = {
+    val (inputVersion, snapshot) = AIPromptDelta.pinInput(spark, path, manifest)
     prompt.validateDurableRows(
       AIPromptStorageCodec.decode(snapshot, manifest.keyed(manifest.inputType)).drop(manifest.keyColumn))
     event("input_validated")
     val count = AIPromptDelta.keyCount(snapshot, manifest.keyColumn)
-    val physical = AIPromptStorageCodec.physical(manifest.keyed(manifest.outputType)).asInstanceOf[StructType]
-    spark.createDataFrame(Collections.emptyList[Row](), physical).write.format("delta").mode("errorifexists")
-      .save(AIPromptDelta.child(path, "results"))
+    AIPromptDelta.createOutcomes(spark, path, Results, manifest.keyed(manifest.outputType))
     event("results_created")
-    require(AIPromptDelta.version(spark, path, "_input") == inputVersion,
-      "The immutable AIPrompt input snapshot has been modified.")
     val ready = AIPromptDelta.ready(spark, path, manifest, token, inputVersion, count)
     event("ready")
     ready
@@ -314,7 +302,7 @@ private[ai] object AIPromptOutput {
     }
     val committed = ledger(spark, path, manifest)
     if (manifest.state == "complete") {
-      AIPromptStorageCodec.decode(committed.results.drop(manifest.keyColumn), manifest.outputType)
+      AIPromptStorageCodec.decode(committed.rows.drop(manifest.keyColumn), manifest.outputType)
     } else {
       if (committed.count < manifest.inputCount.get) effective.validateFabricModel(manifest.inputType)
       event("before_acquire")
@@ -323,8 +311,6 @@ private[ai] object AIPromptOutput {
       execute(effective, spark, path, manifest, token, event)
     }
   }
-
-  private case class Ledger(version: Long, results: DataFrame, count: Long)
 
   private[ai] def batchPartitions(rowCount: Int, shufflePartitions: String): Int = {
     val normalized = shufflePartitions.trim
@@ -336,88 +322,33 @@ private[ai] object AIPromptOutput {
     math.min(rowCount, configured)
   }
 
-  private def ledger(spark: SparkSession, path: String, manifest: AIPromptManifest,
-                     validateInputKeys: Boolean = true): Ledger = {
-    val input = AIPromptDelta.input(spark, path, manifest)
-    if (validateInputKeys) {
-      require(AIPromptDelta.keyCount(input, manifest.keyColumn) == manifest.inputCount.get,
-        "AIPrompt input count does not match the immutable snapshot.")
-    }
-    val (version, results) = AIPromptDelta.latest(spark, path, "results")
-    AIPromptDelta.validateSchema(results, manifest.keyed(manifest.outputType))
-    val count = AIPromptDelta.keyCount(results, manifest.keyColumn)
-    val key = manifest.keyColumn
-    require(results.select(AIPromptDelta.column(key)).join(input.select(AIPromptDelta.column(key)),
-      Seq(key), "left_anti").limit(1).count() == 0L, "AIPrompt results contain unknown row keys.")
-    require(count <= manifest.inputCount.get && (manifest.state != "complete" || count == manifest.inputCount.get),
-      "AIPrompt completion state contradicts committed outcomes.")
-    Ledger(version, results, count)
-  }
+  private def ledger(spark: SparkSession, path: String, manifest: DurableRunManifest): DurableLedger =
+    AIPromptDelta.ledger(spark, path, manifest, Results, manifest.keyed(manifest.outputType))
 
-  private def execute(prompt: AIPrompt, spark: SparkSession, path: String, manifest: AIPromptManifest,
+  private def execute(prompt: AIPrompt, spark: SparkSession, path: String, manifest: DurableRunManifest,
                       token: String, event: String => Unit): DataFrame = {
     // Construct inside guarded batch preparation, only if this run has pending requests.
     lazy val http = AIPrompt.createHttpTransformer(prompt)
-    val infer = (batch: DataFrame) => prompt.infer(batch, Seq(manifest.keyColumn), http)
-    processBatches(prompt, spark, path, manifest, token, event, ledger(spark, path, manifest), infer)
+    val key = manifest.keyColumn
+    AIPromptDelta.commitBatches(spark, path, manifest, token, Results, manifest.keyed(manifest.outputType),
+      batchSize(prompt), event) { (input, keys) =>
+      requireMatchingConfiguration(prompt, spark, manifest)
+      val savedBatch = input.filter(AIPromptDelta.column(key).isin(keys: _*))
+      val partitions = batchPartitions(keys.length, spark.conf.get("spark.sql.shuffle.partitions"))
+      val batch = AIPromptStorageCodec.decode(savedBatch, manifest.keyed(manifest.inputType))
+        .repartition(partitions)
+      val inferred = prompt.infer(batch, Seq(key), http)
+      val selected = inferred.select(manifest.keyed(manifest.outputType).fieldNames.map(AIPromptDelta.column): _*)
+      AIPromptStorageCodec.encode(selected, manifest.keyed(manifest.outputType))
+    }
     // Failed Spark jobs and uncertain commits retain ownership; they do not prove task quiescence.
     AIPromptDelta.complete(spark, path, manifest, token)
     event("completed")
     loadOutput(spark, path)
   }
 
-  @tailrec
-  private def processBatches(prompt: AIPrompt, spark: SparkSession, path: String, manifest: AIPromptManifest,
-                             token: String, event: String => Unit, committed: Ledger,
-                             infer: DataFrame => DataFrame): Unit = {
-    AIPromptDelta.assertOwner(spark, path, manifest, token)
-    val input = AIPromptDelta.input(spark, path, manifest)
-    event("before_ledger_version_check")
-    require(AIPromptDelta.version(spark, path, "results") == committed.version,
-      "AIPrompt committed outcomes changed outside the current owner.")
-    val key = manifest.keyColumn
-    val keys = input.select(AIPromptDelta.column(key))
-      .join(committed.results.select(AIPromptDelta.column(key)), Seq(key), "left_anti")
-      .take(batchSize(prompt)).map(_.getLong(0))
-    if (keys.nonEmpty) {
-      val selectedKeys = keys.map(Long.box)
-      val prepared = try {
-        requireMatchingConfiguration(prompt, spark, manifest)
-        val savedBatch = input.filter(AIPromptDelta.column(key).isin(selectedKeys: _*))
-        val partitions = batchPartitions(keys.length, spark.conf.get("spark.sql.shuffle.partitions"))
-        val batch = AIPromptStorageCodec.decode(savedBatch, manifest.keyed(manifest.inputType))
-          .repartition(partitions)
-        val inferred = infer(batch)
-        val selected = inferred.select(manifest.keyed(manifest.outputType).fieldNames.map(AIPromptDelta.column): _*)
-        AIPromptStorageCodec.encode(selected, manifest.keyed(manifest.outputType))
-      } catch {
-        case NonFatal(error) if !Thread.currentThread().isInterrupted =>
-          // Previous actions finished successfully; this block only builds the next lazy plan.
-          try AIPromptDelta.release(spark, path, manifest, token) catch {
-            case releaseError: InterruptedException =>
-              Thread.currentThread().interrupt()
-              error.addSuppressed(releaseError)
-            case NonFatal(releaseError) => error.addSuppressed(releaseError)
-          }
-          throw error
-      }
-      AIPromptDelta.assertOwner(spark, path, manifest, token)
-      event("before_batch_commit")
-      prepared.write.format("delta").mode("append").save(AIPromptDelta.child(path, "results"))
-      event("batch_committed")
-      val after = ledger(spark, path, manifest, validateInputKeys = false)
-      require(after.count == committed.count + keys.length &&
-        after.results.filter(AIPromptDelta.column(key).isin(selectedKeys: _*)).count() == keys.length,
-        "AIPrompt committed batch cardinality does not match the selected input keys.")
-      processBatches(prompt, spark, path, manifest, token, event, after, infer)
-    }
-  }
-
-  private def open(spark: SparkSession, outputPath: String): (String, AIPromptManifest) = {
-    val path = AIPromptDelta.qualify(spark, outputPath)
-    AIPromptDelta.requireRuntime(spark, path)
-    val manifest = AIPromptDelta.control(spark, path)
-    AIPromptDelta.requireReady(manifest)
+  private def open(spark: SparkSession, outputPath: String): (String, DurableRunManifest) = {
+    val (path, manifest) = AIPromptDelta.open(spark, outputPath)
     readBindings(manifest)
     path -> manifest
   }
@@ -425,25 +356,19 @@ private[ai] object AIPromptOutput {
   def loadOutput(spark: SparkSession, outputPath: String): DataFrame = {
     val (path, manifest) = open(spark, outputPath)
     val committed = ledger(spark, path, manifest)
-    AIPromptStorageCodec.decode(committed.results.drop(manifest.keyColumn), manifest.outputType)
+    AIPromptStorageCodec.decode(committed.rows.drop(manifest.keyColumn), manifest.outputType)
   }
 
   def getOutputStatus(spark: SparkSession, outputPath: String): AIPromptOutputStatus = {
     val (path, manifest) = open(spark, outputPath)
     val committed = ledger(spark, path, manifest)
-    val errors = committed.results.filter(AIPromptDelta.column(readBindings(manifest)("errorCol")).isNotNull).count()
-    AIPromptOutputStatus(AIPromptDelta.FormatVersion, manifest.runId, manifest.state,
+    val errors = committed.rows.filter(AIPromptDelta.column(readBindings(manifest)("errorCol")).isNotNull).count()
+    AIPromptOutputStatus(DurableRunStore.FormatVersion, manifest.runId, manifest.state,
       manifest.inputCount.get, committed.count, manifest.inputCount.get - committed.count,
       errors, manifest.owner, committed.version)
   }
 
   def releaseOutputOwner(spark: SparkSession, outputPath: String,
-                         expectedOwnerToken: String, confirmStopped: Boolean): Unit = {
-    require(confirmStopped, "Confirm that the previous Spark application has stopped before releasing its owner.")
-    require(Option(expectedOwnerToken).exists(_.nonEmpty), "An exact nonempty expected owner token is required.")
-    val path = AIPromptDelta.qualify(spark, outputPath)
-    AIPromptDelta.requireRuntime(spark, path)
-    val manifest = AIPromptDelta.control(spark, path)
-    AIPromptDelta.release(spark, path, manifest, expectedOwnerToken)
-  }
+                         expectedOwnerToken: String, confirmStopped: Boolean): Unit =
+    AIPromptDelta.releaseOwner(spark, outputPath, expectedOwnerToken, confirmStopped)
 }
