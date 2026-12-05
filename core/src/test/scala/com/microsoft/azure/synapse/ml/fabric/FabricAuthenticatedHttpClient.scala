@@ -6,12 +6,15 @@ package com.microsoft.azure.synapse.ml.fabric
 import com.microsoft.azure.synapse.ml.io.http.RESTHelpers.{safeSend, sendAndParseJson}
 import org.apache.http.client.config.RequestConfig
 import org.apache.http.client.methods._
-import org.apache.http.entity.StringEntity
+import org.apache.http.entity.{ContentType, StringEntity}
 import spray.json.JsValue
 
 object FabricAuthenticatedHttpClient {
   def apply(clientId: String, redirectUri: String): FabricAuthenticatedHttpClient =
     new FabricAuthenticatedHttpClient(clientId, redirectUri)
+
+  // StringEntity(String) encodes as ISO-8859-1, which corrupts non-ASCII text such as workspace names.
+  private[fabric] def jsonEntity(body: String): StringEntity = new StringEntity(body, ContentType.APPLICATION_JSON)
 }
 
 class FabricAuthenticatedHttpClient(clientId: String, redirectUri: String) {
@@ -36,7 +39,7 @@ class FabricAuthenticatedHttpClient(clientId: String, redirectUri: String) {
     request.setConfig(requestConfig)
 
     if (requestBody.nonEmpty) {
-      request.setEntity(new StringEntity(requestBody))
+      request.setEntity(FabricAuthenticatedHttpClient.jsonEntity(requestBody))
     }
     sendAndParseJson(request)
   }
@@ -57,14 +60,14 @@ class FabricAuthenticatedHttpClient(clientId: String, redirectUri: String) {
     val patchRequest = new HttpPatch(uri)
     setRequestContentTypeAndAuthorization(patchRequest)
     patchRequest.setHeader("If-Match", etag)
-    patchRequest.setEntity(new StringEntity(requestBody))
+    patchRequest.setEntity(FabricAuthenticatedHttpClient.jsonEntity(requestBody))
     sendAndParseJson(patchRequest)
   }
 
   def patchRequest(uri: String, requestBody: String): JsValue = {
     val patchRequest = new HttpPatch(uri)
     setRequestContentTypeAndAuthorization(patchRequest)
-    patchRequest.setEntity(new StringEntity(requestBody))
+    patchRequest.setEntity(FabricAuthenticatedHttpClient.jsonEntity(requestBody))
     sendAndParseJson(patchRequest)
   }
 }

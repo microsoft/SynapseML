@@ -27,13 +27,37 @@ private[ml] object FabricWorkspaceRuntime {
   def settingsUri(workspaceId: String): String =
     s"https://api.fabric.microsoft.com/v1/workspaces/$workspaceId/spark/settings"
 
-  def runtimeOf(settings: JsValue): Option[String] =
-    environmentOf(settings).get("runtimeVersion").collect { case JsString(version) => version }
+  def runtimeOf(workspaceId: String, settings: JsValue): Option[String] =
+    environmentOf(workspaceId, settings).get("runtimeVersion").map {
+      case JsString(version) => version
+      case other => throw unexpectedSettings(workspaceId, "environment.runtimeVersion", "a string", other)
+    }
 
-  private def environmentOf(settings: JsValue): Map[String, JsValue] = settings match {
-    case JsObject(fields) => fields.get("environment").collect { case JsObject(environment) => environment }
-      .getOrElse(Map.empty)
-    case _ => Map.empty
+  // Only a missing field counts as absent. Any other shape means the settings couldn't be read, so align fails
+  // before writing rather than replace environment settings it never saw.
+  private def environmentOf(workspaceId: String, settings: JsValue): Map[String, JsValue] = settings match {
+    case JsObject(fields) => fields.get("environment").map {
+      case JsObject(environment) => environment
+      case other => throw unexpectedSettings(workspaceId, "environment", "an object", other)
+    }.getOrElse(Map.empty)
+    case other => throw unexpectedSettings(workspaceId, "the response", "an object", other)
+  }
+
+  private def unexpectedSettings(workspaceId: String,
+                                 what: String,
+                                 expected: String,
+                                 value: JsValue): IllegalStateException = {
+    val actual = value match {
+      case _: JsObject => "an object"
+      case _: JsArray => "an array"
+      case _: JsString => "a string"
+      case _: JsNumber => "a number"
+      case _: JsBoolean => "a boolean"
+      case JsNull => "null"
+    }
+    new IllegalStateException(
+      s"Fabric returned Spark settings for workspace $workspaceId where $what is $actual, not $expected, " +
+        "so the workspace runtime can't be checked.")
   }
 
   /**
@@ -49,16 +73,16 @@ private[ml] object FabricWorkspaceRuntime {
     val expected = expectedRuntime(sparkVersion)
     val uri = settingsUri(workspaceId)
     val settings = get(uri)
-    val current = runtimeOf(settings)
+    val current = runtimeOf(workspaceId, settings)
     if (current.contains(expected)) {
       None
     } else {
       val previous = current.getOrElse("<missing>")
       println(s"Workspace $workspaceId uses Fabric Runtime $previous. " +
         s"Setting Runtime $expected for Spark $sparkVersion tests.")
-      val environment = environmentOf(settings) + ("runtimeVersion" -> JsString(expected))
+      val environment = environmentOf(workspaceId, settings) + ("runtimeVersion" -> JsString(expected))
       patch(uri, JsObject("environment" -> JsObject(environment)).compactPrint)
-      val updated = runtimeOf(get(uri))
+      val updated = runtimeOf(workspaceId, get(uri))
       if (!updated.contains(expected)) {
         throw new IllegalStateException(
           s"Workspace $workspaceId still uses Fabric Runtime ${updated.getOrElse("<missing>")} after the update. " +

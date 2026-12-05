@@ -3,9 +3,11 @@
 
 package com.microsoft.azure.synapse.ml.fabric
 
+import org.apache.http.util.EntityUtils
 import org.scalatest.funsuite.AnyFunSuite
 import spray.json._
 
+import java.nio.charset.StandardCharsets
 import scala.collection.mutable.ArrayBuffer
 
 class FabricWorkspaceRuntimeSuite extends AnyFunSuite {
@@ -70,7 +72,7 @@ class FabricWorkspaceRuntimeSuite extends AnyFunSuite {
     assert(workspace.align() === Some("2.0"))
     assert(workspace.patches === Seq(uri -> """{"environment":{"name":"","runtimeVersion":"1.3"}}""".parseJson))
     assert(workspace.gets === Seq(uri, uri))
-    assert(FabricWorkspaceRuntime.runtimeOf(workspace.current) === Some("1.3"))
+    assert(FabricWorkspaceRuntime.runtimeOf(workspaceId, workspace.current) === Some("1.3"))
   }
 
   test("an update keeps the workspace's default environment name") {
@@ -92,5 +94,29 @@ class FabricWorkspaceRuntimeSuite extends AnyFunSuite {
     assert(error.getMessage.contains("still uses Fabric Runtime 2.0"))
     assert(error.getMessage.contains("need Runtime 1.3"))
     assert(workspace.patches.size === 1)
+  }
+
+  test("unreadable settings fail before any update") {
+    Seq(
+      "[]" -> "the response is an array, not an object",
+      """{"environment":[]}""" -> "environment is an array, not an object",
+      """{"environment":"Runtime 1.3"}""" -> "environment is a string, not an object",
+      """{"environment":null}""" -> "environment is null, not an object",
+      """{"environment":{"runtimeVersion":1.3}}""" -> "environment.runtimeVersion is a number, not a string",
+      """{"environment":{"runtimeVersion":null}}""" -> "environment.runtimeVersion is null, not a string"
+    ).foreach { case (response, problem) =>
+      val workspace = new FakeWorkspace(response.parseJson)
+      val error = intercept[IllegalStateException](workspace.align())
+      assert(error.getMessage.contains(s"workspace $workspaceId where $problem"), response)
+      assert(workspace.gets === Seq(uri), response)
+      assert(workspace.patches.isEmpty, response)
+    }
+  }
+
+  test("request bodies are sent as UTF-8 JSON") {
+    val body = JsObject("environment" -> JsObject("name" -> JsString("Pr\u00fcfung \u6e2c\u8a66"))).compactPrint
+    val entity = FabricAuthenticatedHttpClient.jsonEntity(body)
+    assert(EntityUtils.toByteArray(entity).toSeq === body.getBytes(StandardCharsets.UTF_8).toSeq)
+    assert(entity.getContentType.getValue === "application/json; charset=UTF-8")
   }
 }
