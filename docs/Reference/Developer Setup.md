@@ -81,7 +81,10 @@ metadata are retained even if E2E is skipped or fails.
 Each smoke and notebook suite performs its own cached preflight before creating
 its first Fabric resource, both in CI and when run directly. CI therefore runs
 cleanup once in the gate and once more per E2E suite. Suite construction does not
-connect to Fabric. A failed preflight is reported by the selected tests without retrying
+connect to Fabric. After preflight, each smoke and notebook suite checks the
+workspace's default Fabric runtime and changes it if it doesn't match the Spark
+version under test. The change needs workspace admin. Cleanup, including a dry
+run, never changes the runtime. A failed preflight is reported by the selected tests without retrying
 cleanup or starting notebook work; successful notebook runs retain their bounded
 parallel execution and per-job artifact cleanup. Interrupted cleanup preserves
 the interrupt signal. Store creation and executor setup failures are also
