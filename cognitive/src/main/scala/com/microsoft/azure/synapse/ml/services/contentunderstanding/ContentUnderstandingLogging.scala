@@ -65,4 +65,9 @@ private[contentunderstanding] object ContentUnderstandingLogging extends Logging
     logWarning(s"Content Understanding SharedConfigurationFailure (HTTP ${error.response.httpStatus}): " +
       s"category=$category $taskDescription; new submissions stopped in this partition.")
   }
+
+  def speculation(): Unit = safely {
+    logWarning("Content Understanding durable output runs with spark.speculation enabled. A speculative task " +
+      "attempt can repeat a billable submission before its operation handle is saved.")
+  }
 }

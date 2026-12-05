@@ -25,7 +25,8 @@ This contribution includes `analyze`, `submit`, and `poll`, plus explicit
 driver-side `createAnalyzer` and `getAnalyzer` calls. Analyzer management is never
 an implicit part of `transform`. On Fabric, analysis can also use the workspace's
 managed endpoint and identity; see [Keyless analysis on Fabric](#keyless-analysis-on-fabric).
-It does not include a durable operation journal, automatic job restart, runtime
+A durable operation journal is opt-in through `outputPath`; see
+[Resumable output](#resumable-output). It does not include automatic job restart, runtime
 packaging, or the Fabric LLM/backend integration. Those are separate workstreams.
 Existing native options and raw-result preservation support service evolution;
 new endpoints or incompatible request contracts may still require connector
@@ -497,14 +498,149 @@ retryable = saved.where("""
 analyzer.transform(retryable).write.mode("errorifexists").parquet(retry_output_path)
 ```
 
-**There is no durable journal or exactly-once guarantee in this contribution.**
+**Without `outputPath` there is no durable journal or exactly-once guarantee.**
 Ordinary Spark writes do not atomically commit each accepted CU handle.
 Repeated actions, task retries, speculation, or failure between acceptance and
 storage can repeat billable submissions. Write results once and read the saved
 data for subsequent actions; an evicted cache can be recomputed and is not
 durable handle storage. Resume saved handles using poll mode rather than
-re-running analyze mode.
+re-running analyze mode, or use [Resumable output](#resumable-output).
 Service handles can expire; save completed raw results for durable retention.
+
+## Resumable output
+
+Set `outputPath` when a run is large, uses slow analyzers, or would be costly to
+submit twice. `transform` then becomes eager. It saves the input rows, each
+operation handle, and each final result in Delta tables under that directory.
+If the job stops, `resume` continues from the saved state. Documents that
+already have a saved submission are never submitted again.
+
+```python
+durable = (
+    analyzer.copy({})
+    .setOutputPath(run_path)
+    .setOutputBatchSize(100)
+)
+results = durable.transform(documents)
+
+# After a failure, in the same or a new Spark application:
+results = durable.resume(spark)
+
+status = ContentUnderstanding.getOutputStatus(spark, run_path)
+saved = ContentUnderstanding.loadOutput(spark, run_path)
+```
+
+`run_path` must be a new or empty directory. `transform` and `resume` return
+the saved results read back from Delta, so later actions send no requests.
+They have the same columns, in the same order, as an ordinary run. Every
+field is nullable, and source-only column metadata, such as Delta generated
+column expressions, is dropped. With `outputPath` set, `transformSchema`
+returns this schema.
+`loadOutput` reads the committed results of any run, finished or not, without
+calling the service.
+
+The run saves its state in this order:
+
+1. Before any request, `transform` copies the input DataFrame once into the run
+   directory with a generated row key. Later steps read this copy, so the input
+   DataFrame is not evaluated again.
+2. Each round submits pending documents from executors in parallel. Operations
+   still in flight count against `outputBatchSize`, so at most that many are in
+   flight. The round's submissions are saved before any of them is polled. A
+   submission that is already final is saved as the document's result.
+3. Saved handles are then polled. `maxPollAttempts`, `pollingDelay`, and
+   `maxOperationDuration` bound each round. Only final responses are saved;
+   operations that are still running are polled again in a later round.
+4. The run is complete when every document has a saved result.
+
+Before polling a saved operation, the run waits at least `pollingDelay` after
+its submission was saved, after its previous round, or after `resume` started.
+Polls within a round honor the service's `Retry-After`, but saved responses do
+not keep it, so `pollingDelay` is the floor between rounds.
+
+`outputBatchSize` defaults to 100. It bounds the operations in flight and the
+number of documents that a crash can submit again. Each round also has a fixed
+Delta cost, so raise it for large runs to reduce the number of rounds.
+
+A `Rejected` submission, for example after throttling, is not saved. It is
+submitted again in a later round. The run stops instead of looping when the
+service can make no progress, and releases its ownership so you can call
+`resume` after fixing the cause:
+
+- A `SharedConfigurationFailure` saves the accepted submissions and stops. Fix
+  the credentials, analyzer, or model deployment.
+- A round in which no document is accepted, while no saved operation is still
+  running, stops with the first rejected document.
+- A poll round stops when it saves no result and the latest poll of every
+  running operation failed, for example because of an invalid key. The handles
+  stay saved. A poll that the operation deadline aborts before the service
+  responds counts as failed. Reaching `maxPollAttempts`, or running out of
+  `maxOperationDuration` between polls, does not.
+
+These stops raise a `ContentUnderstandingException`. Its `response` holds the
+first affected document's outcome.
+
+The run does not stop on its own while an operation is still running. An
+operation that the service never finishes keeps the run polling. To pause a
+run, stop the job, release its owner, and call `resume` later.
+
+An `Unknown` submission without a handle is saved as that document's result and
+is never submitted again, because the service might have accepted it. Inspect
+it before you resubmit that document yourself.
+
+Submissions are saved when their round's requests finish. If the job stops
+after the service accepted a request but before the round was saved, `resume`
+submits that document again. Spark task retries and speculative tasks can also
+repeat a request within a round, so the connector logs a warning when
+`spark.speculation` is enabled.
+
+To resume, use a stage with the same request settings as the original run: the
+endpoint, analyzer, API version, request options, column bindings, and stage
+class. Settings can move between the stage and
+[AI Defaults](AI%20Defaults.md#foundry-content-understanding). Credentials can
+change, so you can rotate a key before resuming. Keep authentication configured.
+A [keyless run on Fabric](#keyless-analysis-on-fabric) has the workspace route
+as its endpoint, so resume it in the same workspace and capacity, still without
+an endpoint or credentials.
+Tuning settings can also change, so you can retune a stuck run: `concurrency`,
+`timeout`, `pollingDelay`, `maxPollAttempts`, `maxOperationDuration`,
+`retryThrottledRequests`, `maxResponseBytes`, and `outputBatchSize`. Resume
+also requires the same SynapseML build and Spark version; otherwise use
+`loadOutput`.
+
+A run has one owner at a time. An error other than the stops above, or a killed
+application, leaves the owner in place. Confirm that the previous application
+has stopped, then release it:
+
+```python
+ContentUnderstanding.releaseOutputOwner(
+    spark, run_path, status["ownerToken"], confirmStopped=True
+)
+```
+
+Storage requirements and limits:
+
+- Durable output needs a caller-configured Delta Lake runtime, including the
+  Delta Spark extension and catalog. Use HDFS or ABFS storage, or a local
+  directory in Spark local mode.
+- Inputs are stored once. The result tables hold only the row key, `outputCol`,
+  and `errorCol`, and `loadOutput` joins them with the saved inputs.
+- Durable mode rejects credential columns: `subscriptionKeyCol`, `AADTokenCol`,
+  `CustomAuthHeaderCol`, `customHeadersCol`, and `telemHeadersCol`. Set
+  credentials on the stage or in AI Defaults instead. They are never saved, so
+  rebind them when you resume.
+- Do not modify, `OPTIMIZE`, or `VACUUM` the tables in the run directory.
+- Each `outputPath` holds one run, and a second `transform` on it fails. Keep a
+  stage with `outputPath` out of pipelines that you transform more than once,
+  and read its results with `loadOutput`.
+- Only `analyze` mode supports `outputPath`. Streaming inputs are not supported.
+- The service deletes analysis results after a retention period. A handle that
+  is polled after that comes back as `ResultUnavailable`, so resume stopped runs
+  promptly.
+
+`getOutputStatus` reads counts without calling the service: `inputCount`,
+`submittedCount`, `committedCount`, `pendingCount`, `rowErrorCount`,
+`ownerToken`, `isComplete`, and `allSucceeded`.
 
 ## Bounds and concurrency
 
