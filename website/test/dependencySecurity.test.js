@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
+const http = require('node:http');
 const test = require('node:test');
+const vm = require('node:vm');
 const {createRequire} = require('node:module');
 const {pathToFileURL} = require('node:url');
 
@@ -35,6 +37,55 @@ test('math rendering ignores inherited trust while retaining ordinary equations'
     katex.renderToString('\\href{https://example.com/}{trusted}', {trust: true}),
     /<a\b/,
   );
+});
+
+test('cross-origin redirects drop custom sensitive headers from any realm', async (t) => {
+  const {http: redirectingHttp} = createRequire(
+    require.resolve('http-proxy/package.json'),
+  )('follow-redirects');
+  const received = [];
+  const listen = async (handler) => {
+    const server = http.createServer(handler);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    return server.address().port;
+  };
+  const targetPort = await listen((req, res) => {
+    received.push(req.headers);
+    res.end();
+  });
+  const originPort = await listen((req, res) => {
+    res.writeHead(302, {location: `http://127.0.0.1:${targetPort}/`});
+    res.end();
+  });
+
+  // GHSA-mrwp-f3q8-3g9p: 1.16.0 and 1.16.1 ignore arrays from another realm.
+  for (const sensitiveHeaders of [
+    ['X-API-Key'],
+    vm.runInNewContext("['X-API-Key']"),
+  ]) {
+    await new Promise((resolve, reject) => {
+      redirectingHttp
+        .get(
+          {
+            hostname: '127.0.0.1',
+            port: originPort,
+            path: '/',
+            agent: false,
+            headers: {'X-API-Key': 'secret', 'X-Harmless': 'kept'},
+            sensitiveHeaders,
+          },
+          (res) => res.resume().on('end', resolve),
+        )
+        .on('error', reject);
+    });
+  }
+
+  assert.equal(received.length, 2);
+  for (const headers of received) {
+    assert.equal(headers['x-api-key'], undefined);
+    assert.equal(headers['x-harmless'], 'kept');
+  }
 });
 
 test('CSS optimization preserves selectors through the Docusaurus preset', async () => {
