@@ -1168,6 +1168,14 @@ jobs:
   condition: and(succeeded(), eq(variables.runTests, 'True'), eq('${{ parameters.testUnit }}', true))
   pool:
     vmImage: $(UBUNTU_VERSION)
+  # A step env cannot override the root JAVA_TOOL_OPTIONS variable, so set it per job and keep its prefs open.
+  # fork := false runs these tests in sbt's JVM, so build.sbt's Test / javaOptions do not apply.
+  # On Java 17, Spark's date conversion needs sun.util.calendar opened, as spark-submit does.
+  variables:
+    JAVA_TOOL_OPTIONS: >-
+      --add-opens=java.prefs/java.util.prefs=ALL-UNNAMED
+      -XX:ActiveProcessorCount=2
+      --add-opens=java.base/sun.util.calendar=ALL-UNNAMED
   # Keep the recovery cohort within the job timeout and give the 20 MB inline-media
   # regression headroom without increasing the heap alongside child Spark drivers.
   strategy:
@@ -1198,9 +1206,6 @@ jobs:
       env:
         SYNAPSEML_REQUIRE_DELTA_TESTS: 'true'
         AIPROMPT_RUN_PROCESS_TESTS: 'true'
-        # fork := false runs these tests in sbt's JVM, so build.sbt's Test / javaOptions do not apply.
-        # On Java 17, Spark's date conversion needs sun.util.calendar opened, as spark-submit does.
-        JAVA_TOOL_OPTIONS: '-XX:ActiveProcessorCount=2 --add-opens=java.base/sun.util.calendar=ALL-UNNAMED'
     - task: PublishTestResults@2
       displayName: 'Publish recovery test results'
       condition: succeededOrFailed()

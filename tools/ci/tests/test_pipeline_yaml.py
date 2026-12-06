@@ -1154,6 +1154,12 @@ def test_recovery_job_requires_delta_and_process_tests_without_cloud_credentials
     run = next(step for step in steps if step.get("displayName") == "Test recovery")
     assert run["env"]["SYNAPSEML_REQUIRE_DELTA_TESTS"] == "true"
     assert run["env"]["AIPROMPT_RUN_PROCESS_TESTS"] == "true"
+    # Azure Pipelines keeps the root JAVA_TOOL_OPTIONS over a step env value.
+    assert "JAVA_TOOL_OPTIONS" not in run["env"]
+    tool_options = recovery["variables"]["JAVA_TOOL_OPTIONS"].split()
+    assert set(data["variables"]["JAVA_TOOL_OPTIONS"].split()) <= set(tool_options)
+    assert "--add-opens=java.base/sun.util.calendar=ALL-UNNAMED" in tool_options
+    assert "-XX:ActiveProcessorCount=2" in tool_options
     lanes = recovery["strategy"]["matrix"]
     assert len(lanes) == 4
     assert lanes["durable"]["RECOVERY_HEAP"] == "4g"
