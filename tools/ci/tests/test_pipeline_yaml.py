@@ -477,14 +477,12 @@ def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
     fabric_e2e = jobs["FabricE2E"]
-    fetch_certificate = "${{ if eq(parameters.fetchFabricCertificate, true) }}"
 
-    for branch in (fetch_certificate, "${{ else }}"):
-        condition = fabric_e2e[branch]["condition"]
-        assert "succeeded()" in condition
-        assert "variables.runTests" in condition
-        assert "parameters.testFabricE2E" in condition
-        assert "System.PullRequest.IsFork" in condition
+    condition = fabric_e2e["condition"]
+    assert "succeeded()" in condition
+    assert "variables.runTests" in condition
+    assert "parameters.testFabricE2E" in condition
+    assert "System.PullRequest.IsFork" in condition
 
     template_steps = {
         step["template"]: step
@@ -514,8 +512,7 @@ def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
     ]
     expected_env = {
         "INTEGRATION_ENV": "$(sempy-integration-region)",
-        fetch_certificate: {"INTEGRATION_ACCOUNT": "$(fabric-certificate-account)"},
-        "${{ else }}": {"INTEGRATION_ACCOUNT": "$(sempy-integration-account)"},
+        "INTEGRATION_ACCOUNT": "$(fabric-certificate-account)",
         "INTEGRATION_CERTIFICATE": "$(sempy-integration-certificate)",
         "INTEGRATION_WORKSPACE_PREFIX": "$(sempy-integration-workspace-prefix)",
     }
@@ -526,11 +523,15 @@ def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
         script = step["inputs"]["inlineScript"]
         assert "fabric-spark-cli" not in script
         assert "INTEGRATION_AUTH_MODE" not in script
-    assert "authentication=key-vault" in live_steps[0]["inputs"]["inlineScript"]
-    # A run without the certificate says so instead of failing only at sign-in.
-    assert (
-        '-z "${INTEGRATION_CERTIFICATE:-}"' in live_steps[0]["inputs"]["inlineScript"]
-    )
+    preflight_script = live_steps[0]["inputs"]["inlineScript"]
+    assert "authentication=key-vault" in preflight_script
+    # A run without the certificate or account stops before any Fabric request.
+    guard = 'for value in "${INTEGRATION_CERTIFICATE:-}" "${INTEGRATION_ACCOUNT:-}"; do'
+    assert guard in preflight_script
+    after_guard = preflight_script.split(guard, 1)[1].split("done\n", 1)[0]
+    assert "##vso[task.logissue type=error]" in after_guard
+    assert "exit 1" in after_guard
+    assert preflight_script.index(guard) < preflight_script.index("sbt ")
     assert "fabricE2EAuthMode" not in _pipeline_text()
 
     key_vault_template = yaml.safe_load(KEY_VAULT_TPL.read_text())
@@ -563,7 +564,6 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
     certificate_job = jobs["FabricTestCertificate"]
-    fetch_certificate = "${{ if eq(parameters.fetchFabricCertificate, true) }}"
 
     # The certificate vault admits only this pool's network, so nothing else reads it.
     assert certificate_job["pool"] == {"name": "ELITE-NBUtils-azurelinux3-nsp-pool"}
@@ -574,11 +574,13 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
             assert "ELITE-NBUtils" not in yaml.safe_dump(job), name
     assert "fabric-cert-kv-name" not in FABRIC_KEY_VAULT_TPL.read_text()
 
-    # Azure DevOps holds a run that names an unauthorized pool, so the job exists only
-    # when the fetch is on, and a failed fetch is a warning.
-    assert {fetch_certificate: [certificate_job]} in data["jobs"]
-    assert certificate_job not in data["jobs"]
+    # The job is always part of the run. A failed fetch only warns, because PRs that
+    # skip Fabric E2E fetch it just for the advisory InternalCompat; FabricE2E's
+    # preflight fails the build when the certificate is missing.
+    assert certificate_job in data["jobs"]
     assert certificate_job["continueOnError"] is True
+    assert "fetchFabricCertificate" not in _pipeline_text()
+    assert "fabricCertificate.available" not in _pipeline_text()
 
     # It runs whenever either consumer does, and never for forks.
     condition = certificate_job["condition"]
@@ -629,37 +631,21 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
     )
     for consumer in ("FabricE2E", "InternalCompat"):
         job = jobs[consumer]
-        assert {fetch_certificate: ["FabricTestCertificate"]} in job["dependsOn"]
-        assert "FabricTestCertificate" not in job["dependsOn"]
-        assert job["variables"]["${{ else }}"] == {"sempy-integration-certificate": ""}
-        assert "sempy-integration-certificate" not in job["variables"]
+        assert job["dependsOn"] == ["BuildAndCacheSbt", "FabricTestCertificate"]
+        assert job["variables"]["sempy-integration-certificate"] == mapping
     # Fabric E2E takes the account from the same fetch, so the pair always matches.
-    assert jobs["FabricE2E"]["variables"][fetch_certificate] == {
+    assert jobs["FabricE2E"]["variables"] == {
         "sempy-integration-certificate": mapping,
         "fabric-certificate-account": account_mapping,
     }
-    assert jobs["InternalCompat"]["variables"][fetch_certificate] == {
-        "sempy-integration-certificate": mapping
-    }
+    assert "fabric-certificate-account" not in jobs["InternalCompat"]["variables"]
 
-    # Without the fetch, Fabric E2E failures are warnings. With it, the job runs only
-    # after a successful fetch, and its failures fail the build.
+    # Fabric E2E still runs after a fetch that only warned (succeeded() accepts
+    # SucceededWithIssues), and its failures fail the build.
     fabric_e2e = jobs["FabricE2E"]
-    fetched, not_fetched = fabric_e2e[fetch_certificate], fabric_e2e["${{ else }}"]
     assert "continueOnError" not in fabric_e2e
-    assert "continueOnError" not in fetched
-    assert not_fetched["continueOnError"] is True
-    gate = "eq(dependencies.FabricTestCertificate.outputs['fabricCertificate.available'], 'true')"
-    assert gate in fetched["condition"]
-    assert "fabricCertificate.available" not in not_fetched["condition"]
-
-    def _compact(condition):
-        return re.sub(r"\s+", "", condition)
-
-    assert _compact(fetched["condition"]) == _compact(not_fetched["condition"]).replace(
-        "'True'))", f"'True'),{_compact(gate)})"
-    )
-    # InternalCompat is advisory either way.
+    assert re.sub(r"\s+", "", fabric_e2e["condition"]).startswith("and(succeeded(),")
+    # InternalCompat stays advisory.
     assert jobs["InternalCompat"]["continueOnError"] is True
     # Matrix variables override job variables, so only the Scala leg receives it.
     matrix = jobs["InternalCompat"]["strategy"]["matrix"]
@@ -679,7 +665,6 @@ def test_fabric_certificate_lookup_derives_the_existing_secret_name(tmp_path):
         "issecret=true;isoutput=true]dGVzdC1wZng=",
         "##vso[task.setvariable variable=account;"
         "issecret=true;isoutput=true]test-admin@test-tenant.onmicrosoft.com",
-        "##vso[task.setvariable variable=available;isoutput=true]true",
     ]
     assert "test-admin-test-tenant" not in result.stdout
     assert az_args.read_text().splitlines() == [
@@ -709,7 +694,7 @@ def test_fabric_certificate_lookup_joins_a_wrapped_value(tmp_path):
 
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
-    assert len(lines) == 3
+    assert len(lines) == 2
     assert lines[0].endswith("isoutput=true]dGVzdC1wZng=")
     assert all(line.startswith("##vso[task.setvariable ") for line in lines)
 
@@ -836,6 +821,55 @@ def test_fabric_e2e_retains_results_and_metadata_on_failure():
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Fabric pipeline scripts require Bash")
+@pytest.mark.parametrize(
+    "missing,value",
+    [
+        ("INTEGRATION_CERTIFICATE", ""),
+        ("INTEGRATION_ACCOUNT", ""),
+        # An output the failed fetch never set, left unexpanded by the agent.
+        ("INTEGRATION_CERTIFICATE", "$(sempy-integration-certificate)"),
+        ("INTEGRATION_ACCOUNT", "$(fabric-certificate-account)"),
+    ],
+)
+def test_fabric_preflight_stops_without_certificate_or_account(
+    tmp_path, missing, value
+):
+    data = yaml.safe_load(_pipeline_text())
+    jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
+    step = next(
+        step
+        for step in jobs["FabricE2E"]["steps"]
+        if step.get("displayName") == "Fabric cleanup preflight"
+    )
+    staging = tmp_path / "staging"
+    script = step["inputs"]["inlineScript"].replace(
+        "$(Build.ArtifactStagingDirectory)", staging.as_posix()
+    )
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    sbt_called = tmp_path / "sbt-called"
+    mock_sbt = mock_bin / "sbt"
+    mock_sbt.write_text(f'#!/usr/bin/env bash\ntouch "{sbt_called.as_posix()}"\n')
+    mock_sbt.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{mock_bin}{os.pathsep}{os.environ['PATH']}",
+        "INTEGRATION_CERTIFICATE": "test-certificate",
+        "INTEGRATION_ACCOUNT": "test-admin@test-tenant.onmicrosoft.com",
+    }
+    env[missing] = value
+
+    result = subprocess.run(
+        ["bash", "-c", script], env=env, capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 1
+    assert "##vso[task.logissue type=error]" in result.stdout
+    assert not sbt_called.exists()
+    assert not (staging / "fabric-e2e").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Fabric pipeline scripts require Bash")
 @pytest.mark.parametrize("cleanup_exit,e2e_exit", [(0, 0), (17, 0), (0, 23), (None, 0)])
 def test_fabric_preflight_scripts_preserve_exit_codes_and_evidence(
     tmp_path, cleanup_exit, e2e_exit
@@ -867,6 +901,8 @@ exit "$MOCK_SBT_EXIT"
     env = os.environ.copy()
     env["PATH"] = f"{mock_bin}{os.pathsep}{env['PATH']}"
     env["MOCK_REPORTS"] = str(source / "core" / "target" / "test-reports")
+    env["INTEGRATION_CERTIFICATE"] = "test-certificate"
+    env["INTEGRATION_ACCOUNT"] = "test-admin@test-tenant.onmicrosoft.com"
 
     def run_step(name, exit_code):
         step = steps[name]
