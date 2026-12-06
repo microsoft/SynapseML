@@ -485,6 +485,11 @@ When this happens, the reported error explains that it's a retry that could not 
 names the partition to investigate. Look for the **first** failed attempt of that partition in the executor
 logs — that attempt holds the real cause.
 
+In barrier execution mode the driver keeps that endpoint open for every stage attempt until training ends,
+so a retry doesn't explain a refused connection. Either executors can't reach the driver on that port, or an
+earlier error stopped the driver's topology exchange. The reported error names barrier execution mode in that
+case. Look in the driver log for the LightGBM network error logged before it.
+
 #### Random-forest sampling configuration
 
 Setting `boostingType="rf"` or `"random_forest"` does not enable sampling automatically. If the first

@@ -396,6 +396,23 @@ class DriverSocketRetrySuite extends AnyFunSuite {
     assert(failure.getMessage.contains("inspect the logs of the first failed attempt of partition 3"))
   }
 
+  test("An unreachable driver in barrier mode points at the driver, not at a task retry") {
+    val cause = new ConnectException("Connection refused")
+    val params = NetworkParams(12400, "127.0.0.1", 12401, barrierExecutionMode = true)
+    Seq(0, 2).foreach { attemptNumber =>
+      val identity = WorkerTaskIdentity(Some(41), 1, Some(9876543210123L), Some(attemptNumber))
+      val failure = DriverUnreachableFailure(params, 3, identity, LoggerFactory.getLogger(getClass), cause)
+
+      assert(failure.getCause eq cause)
+      assert(failure.getMessage.contains(identity.summary(3)))
+      assert(failure.getMessage.contains("127.0.0.1:12401 in barrier execution mode"))
+      assert(failure.getMessage.contains("Check the driver log"))
+      assert(!failure.getMessage.contains("has already closed"))
+      assert(!failure.getMessage.contains("first failed attempt"))
+      assert(!failure.getMessage.contains("numTasks"))
+    }
+  }
+
   test("A real Spark task snapshots one self-consistent attempt identity") {
     TestBase.resetSparkSession(numCores = Some(1))
     try {
