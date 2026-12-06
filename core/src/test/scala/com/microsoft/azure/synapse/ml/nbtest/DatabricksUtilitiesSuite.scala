@@ -4,16 +4,50 @@
 package com.microsoft.azure.synapse.ml.nbtest
 
 import com.microsoft.azure.synapse.ml.Secrets.ExpiringAccessToken
+import com.microsoft.azure.synapse.ml.build.BuildInfo
 import com.microsoft.azure.synapse.ml.io.http.RESTHelpers
 import org.apache.http.client.methods.HttpGet
 import org.scalatest.funsuite.AnyFunSuite
 import spray.json.DefaultJsonProtocol._
 import spray.json._
 
+import java.io.File
 import java.time.Instant
 import scala.collection.mutable
 
 class DatabricksUtilitiesSuite extends AnyFunSuite {
+
+  test("Exclude opt-in AIPrompt notebooks from automatic Databricks inference coverage") {
+    val names = Set("AIPrompt.ipynb", "Quickstart - Durable AI results.ipynb")
+    val examples = DatabricksUtilities.NotebookFiles.filter(file => names(file.getName))
+    assert(examples.map(_.getName).toSet == names)
+    assert(examples.forall(file => !DatabricksUtilities.CPUNotebooks.contains(file)))
+    assert(DatabricksUtilities.CPUNotebooks.nonEmpty)
+  }
+
+  test("Exclude opt-in AIPrompt notebooks without constructing a Synapse cloud runner") {
+    val examples = Array(
+      new File("ExploreAlgorithmsOpenAIAIPrompt.py"),
+      new File("ExploreAlgorithmsOpenAIQuickstartDurableAIresults.py"),
+      new File("OnePlusOne.py"))
+    assert(SynapseTests.selectNotebooks(examples).toSeq == Seq(examples.last))
+  }
+
+  test("Exclude CU notebooks that need a CU resource or Fabric from unattended CPU and Synapse runs") {
+    Seq("Quickstart - Azure Content Understanding in Spark.ipynb",
+      "Quickstart - Content Understanding in Fabric.ipynb").foreach { notebookName =>
+      val notebook = DatabricksUtilities.NotebookFiles.find(_.getName == notebookName).get
+      assert(!DatabricksUtilities.CPUNotebooks.exists(_.getName == notebookName))
+      assert((0 until DatabricksUtilities.NumCPUPartitions).forall { index =>
+        !DatabricksUtilities.cpuNotebookPartition(index).exists(_.getName == notebookName)
+      })
+      val docsDir = new File(BuildInfo.baseDirectory.getParent, "docs").getCanonicalFile
+      val generated = SharedNotebookE2ETestUtilities.generatedNotebookName(docsDir, notebook)
+        .replace(".ipynb", ".py")
+      assert(!SynapseTests.includeNotebook(new File(generated)))
+    }
+    assert(SynapseTests.includeNotebook(new File("RegularNotebook.py")))
+  }
 
   test("Accept only the trusted Databricks AAD workspace") {
     val environment = Map(

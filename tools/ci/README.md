@@ -80,15 +80,14 @@ cannot reach it.
 `test_pipeline_yaml.py` verifies `pipeline.yaml` parses and that every
 sbt-running job is wired to the shared cache template + prewarm job.
 
-## Release compatibility replay
+## Spark port validation
 
-Replay excludes Markdown review records under `reviews/`, like other CI
-documentation. Executable files in that directory and mixed code/documentation
-changes still require replay. Conflicting patches remain errors.
-
-The prerequisite list is temporary dependency metadata, not a change history.
-Remove integrated backports after verifying the release targets contain them;
-reapplying an old patch onto a newer port can create a false conflict.
+Master PRs no longer replay their patches onto Spark 4.1. The advisory
+`ReleaseBranchCompat` job and its prerequisite list have been removed.
+Pipeline triggers for pushes and PRs targeting `spark4.1` remain enabled.
+Validate port changes and resolved syncs on the actual port branch; a green
+master build does not prove port compatibility. The separate
+SynapseML-Internal compatibility check retains its existing gates.
 
 ## External setup and coverage publication
 
@@ -112,11 +111,12 @@ Fabric E2E remains disabled on this Spark port regardless of the selector output
 | `website/`, Markdown under `docs/Quick Examples/` | `website/doctest.py` executes the Quick Examples Markdown. These are not runtime sources or `.ipynb` notebook inputs. |
 | Explicit root governance files, Markdown under `.github/skills/`, `.agents/`, `reviews/` | These are contributor/agent instructions and review records, not test inputs. The exact list is in `GOVERNANCE_FILES`. |
 
-Unit, Python, R, and website-sample tests remain unfiltered. This preserves all
+Unit, ordinary Python, R, and website-sample tests remain unfiltered; the CU live
+steps follow the separate policy below without filtering coverage uploads. This preserves all
 54 uploads expected by `codecov.yaml`, rather than silently losing coverage
 statuses/comments on selectively tested PRs. Generated tests and cross-module
 helpers also prevent a simple module-to-matrix mapping. Style, compilation/cache
-preparation, Docker builds, publishing, and compatibility keep their existing
+preparation, Docker builds, publishing, and Internal compatibility keep their existing
 gates. More aggressive matrix filtering needs a separate coverage design and
 verified dependency model first.
 
@@ -128,18 +128,18 @@ execute Markdown. The former Databricks detector's broad test/tooling exemptions
 and CPU/GPU module assumptions are removed.
 
 Only `Build.Reason=PullRequest` with a verified two-parent PR merge commit can
-skip anything. The checkout includes both parents. Detection compares the exact
+skip notebook families. The checkout includes both parents. Detection compares the exact
 queued merge with its first parent, not a freshly fetched target tip that may
 have advanced. Renames are expanded into deletion/addition pairs; symlinks,
 submodules, missing history, empty/malformed diffs, unknown paths, and Git errors
-enable everything. Missing output variables also mean run, not skip. An
+enable every notebook family. Missing output variables also mean run, not skip. An
 unexpected detector crash fails the prerequisite job visibly.
 
-Scheduled, manual, push, and tag builds always retain all enabled test jobs.
-Set the queue parameter `fullTests=true` to bypass PR selection as well. A
+Scheduled, manual, push, and tag builds retain all enabled notebook families.
+Set the queue parameter `fullTests=true` to bypass notebook-family selection as well. A
 `/azp run` comment uses the default parameters and cannot set this override.
 For an unfiltered rerun, use Azure Pipelines **Run pipeline** against the PR's
-`refs/pull/<number>/merge` ref, not its source branch. Manual runs are always full.
+`refs/pull/<number>/merge` ref, not its source branch. Manual runs retain all notebook families.
 Explicit family-disable parameters still apply; "full" does not enable
 previously disabled suites.
 
@@ -154,6 +154,66 @@ checkouts, moving targets, renames, type changes, mixed inputs, manual/scheduled
 runs, and output-to-job wiring. This PR changes CI itself, so its own validation
 must run every family. A separate representative PR is needed to observe
 Azure's selective job scheduling before treating the skip path as proven in CI.
+
+## Content Understanding live tests
+
+### Content Understanding live-test selection
+
+The independent `runContentUnderstandingLive` output gates the cognitive Python
+job's CU JAR snapshot, credential fetch, live E2E suite, and semantic notebook.
+Only a verified PR diff containing a dedicated Content Understanding path enables
+these steps. This includes CU code and tests under `cognitive/`, CU docs and
+notebooks under `docs/`, and CU-specific runners and tests under `tools/ci/`.
+New dedicated files outside the CU Scala packages must be added to `CU_FILES`.
+Shared files such as `AI Defaults.md`, `pipeline.yaml`, CI templates, and core
+libraries do not qualify on their own. Non-PR builds and missing or unverifiable
+diffs skip live CU. `fullTests` controls the broader notebook suites, not this
+gate. Ordinary Python tests and coverage are unchanged.
+CI does not configure shared CU resource defaults or offer a diagnostic-only
+build mode.
+
+### Preview verification
+
+The selected live step sets `CONTENT_UNDERSTANDING_TEST_PREVIEW=1`. With that
+opt-in, the runner logs that it ignores inherited `PYTEST_ADDOPTS` and ini
+`addopts`, preventing setup-only or test selection options from bypassing execution.
+Each preview run writes a private report outside Azure's `**/python-test-*.xml`
+upload glob. If pytest exits zero, the report must show
+`test_preview_docx_layout_preserves_metadata` passed; a skip is not a pass.
+Any produced report atomically replaces the standard report file. Nonzero pytest
+results are preserved without this extra check. If replacement fails, an
+otherwise successful run fails and the staging data is retained at the logged
+location; an existing pytest failure code is not replaced.
+Without preview opt-in, the runner writes the standard report directly and
+returns pytest's exit code unchanged, preserving inherited pytest options.
+
+## `diagnose_content_understanding.py` - standalone CU diagnostics
+
+From the repository root, set `CONTENT_UNDERSTANDING_ENDPOINT` and
+`CONTENT_UNDERSTANDING_API_KEY` through your authorized local environment.
+For read-only inspection, run:
+
+```bash
+python -m tools.ci.diagnose_content_understanding --inspect-models
+```
+
+`--inspect-models` sends only GET requests and writes
+`target/cu-analyzer-diagnostic/models.json`.
+
+The default mode creates a temporary analyzer, waits for provisioning and deletes
+it, writing `target/cu-analyzer-diagnostic/evidence.json`. Only on a resource where
+you are authorized to create and delete analyzers, run:
+
+```bash
+python -m tools.ci.diagnose_content_understanding
+```
+
+Neither mode deploys models or changes shared model defaults. Existing inspection
+failure handling is unchanged: some HTTP errors are recorded in `models.json`
+without a nonzero exit, while missing configuration or non-JSON responses can
+raise before writing a report. Check `defaults.httpStatus` and
+`baseAnalyzer.httpStatus` in `models.json`; any non-2xx value means inspection
+failed even if the command exits zero.
 
 ## `get_python_version.sh`
 

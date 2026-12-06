@@ -1,7 +1,7 @@
 # Copyright (C) Microsoft Corporation. All rights reserved.
 # Licensed under the MIT License. See LICENSE in project root for information.
 
-"""Skip notebook E2E jobs only for audited, isolated PR inputs."""
+"""Select notebook E2E families and CU live tests from verified PR inputs."""
 
 import json
 import os
@@ -17,6 +17,7 @@ OUTPUTS = {
     "databricks_gpu": "runDatabricksGpuE2E",
     "fabric": "runFabricE2E",
 }
+CU_OUTPUT = "runContentUnderstandingLive"
 ALL_SUITES = frozenset(OUTPUTS)
 MODULES = ("core", "cognitive", "deep-learning", "lightgbm", "opencv", "vw")
 GOVERNANCE_FILES = frozenset(
@@ -32,19 +33,42 @@ GOVERNANCE_FILES = frozenset(
     )
 )
 GOVERNANCE_PREFIXES = (".github/skills/", ".agents/", "reviews/")
+CU_PACKAGES = tuple(
+    f"cognitive/src/{tree}/scala/com/microsoft/azure/synapse/ml/services/contentunderstanding/"
+    for tree in ("main", "test")
+)
+CU_FILES = frozenset(
+    (
+        "cognitive/src/test/python/synapsemltest/services/content_understanding_fixtures.py",
+        "cognitive/src/test/python/synapsemltest/services/test_ContentUnderstanding.py",
+        "cognitive/src/test/python/synapsemltest/services/test_ContentUnderstandingE2E.py",
+        "docs/Explore Algorithms/AI Services/Content Understanding.md",
+        "docs/Explore Algorithms/AI Services/Quickstart - Azure Content Understanding in Spark.ipynb",
+        "docs/Quick Examples/transformers/cognitive/_ContentUnderstanding.md",
+        "tools/ci/diagnose_content_understanding.py",
+        "tools/ci/run_content_understanding_e2e.py",
+        "tools/ci/run_content_understanding_notebook.py",
+        "tools/ci/tests/test_content_understanding_e2e.py",
+        "tools/ci/tests/test_content_understanding_notebook.py",
+        "tools/ci/tests/test_diagnose_content_understanding.py",
+    )
+)
 REGULAR_MODES = frozenset((b"000000", b"100644", b"100755"))
 OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
-def suites_for_path(path: str) -> FrozenSet[str]:
-    """Use a positive allowlist; do not infer isolation from a module name."""
-    if (
-        not path
-        or any(part in ("", ".", "..") for part in path.split("/"))
+def valid_path(path: str) -> bool:
+    return bool(path) and not (
+        any(part in ("", ".", "..") for part in path.split("/"))
         or any(ord(character) < 32 or ord(character) >= 127 for character in path)
         or "\\" in path
         or ":" in path
-    ):
+    )
+
+
+def suites_for_path(path: str) -> FrozenSet[str]:
+    """Use a positive allowlist; do not infer isolation from a module name."""
+    if not valid_path(path):
         return ALL_SUITES
     if path in GOVERNANCE_FILES or (
         path.startswith(GOVERNANCE_PREFIXES) and path.endswith(".md")
@@ -68,6 +92,16 @@ def required_suites(paths: Iterable[str]) -> FrozenSet[str]:
     if not changed_paths:
         return ALL_SUITES
     return frozenset().union(*(suites_for_path(path) for path in changed_paths))
+
+
+def requires_content_understanding(paths: Iterable[str] | None) -> bool:
+    """Require a dedicated CU path in a verified PR diff."""
+    for path in paths or ():
+        if valid_path(path) and (path.startswith(CU_PACKAGES) or path in CU_FILES):
+            print(f"CU live tests required by {json.dumps(path)}.", file=sys.stderr)
+            return True
+    print("No changed path requires CU live tests.", file=sys.stderr)
+    return False
 
 
 def git(repo: Path, *args: str) -> bytes:
@@ -125,16 +159,14 @@ def changed_paths(repo: Path, env: Mapping[str, str]) -> list[str]:
     return paths
 
 
-def select_suites(repo: Path, env: Mapping[str, str]) -> FrozenSet[str]:
+def select_changed_paths(repo: Path, env: Mapping[str, str]) -> list[str] | None:
+    """Return queued PR paths, or None when narrowing tests is not proven safe."""
     if env.get("BUILD_REASON") != "PullRequest":
-        print("Non-PR build: all notebook E2E jobs remain enabled.", file=sys.stderr)
-        return ALL_SUITES
-    # An unset or malformed override is not permission to skip tests.
-    if env.get("SYNAPSEML_FULL_TESTS", "").lower() != "false":
         print(
-            "Full-test override enabled or unknown: running all tests.", file=sys.stderr
+            "Non-PR build: notebook E2E enabled; live CU skipped.",
+            file=sys.stderr,
         )
-        return ALL_SUITES
+        return None
     try:
         paths = changed_paths(repo, env)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
@@ -149,21 +181,46 @@ def select_suites(repo: Path, env: Mapping[str, str]) -> FrozenSet[str]:
                 detail += f"; stderr: {stderr}"
         print(
             "##vso[task.logissue type=warning]Cannot prove PR test isolation; "
-            f"running all tests. {type(error).__name__}: {json.dumps(detail)}",
+            f"keeping notebook E2E enabled and skipping live CU. {type(error).__name__}: {json.dumps(detail)}",
             file=sys.stderr,
         )
+        return None
+    return paths
+
+
+def suites_for_changes(paths: list[str] | None) -> FrozenSet[str]:
+    if paths is None:
         return ALL_SUITES
-    selected = required_suites(paths)
     for path in paths:
         suites = ", ".join(sorted(suites_for_path(path))) or "no notebook E2E"
         print(f"Changed path {json.dumps(path)} requires: {suites}", file=sys.stderr)
-    return selected
+    return required_suites(paths)
+
+
+def selected_notebooks(
+    paths: list[str] | None, env: Mapping[str, str]
+) -> FrozenSet[str]:
+    if env.get("SYNAPSEML_FULL_TESTS", "").lower() != "false":
+        return ALL_SUITES
+    return suites_for_changes(paths)
+
+
+def select_suites(repo: Path, env: Mapping[str, str]) -> FrozenSet[str]:
+    return selected_notebooks(select_changed_paths(repo, env), env)
+
+
+def select_outputs(repo: Path, env: Mapping[str, str]) -> dict[str, bool]:
+    paths = select_changed_paths(repo, env)
+    selected = selected_notebooks(paths, env)
+    return {
+        **{variable: suite in selected for suite, variable in OUTPUTS.items()},
+        CU_OUTPUT: requires_content_understanding(paths),
+    }
 
 
 def main() -> int:
-    selected = select_suites(Path.cwd(), os.environ)
-    for suite, variable in OUTPUTS.items():
-        decision = "true" if suite in selected else "false"
+    for variable, required in select_outputs(Path.cwd(), os.environ).items():
+        decision = "true" if required else "false"
         print(f"{variable}={decision}")
         print(f"##vso[task.setvariable variable={variable};isOutput=true]{decision}")
     return 0

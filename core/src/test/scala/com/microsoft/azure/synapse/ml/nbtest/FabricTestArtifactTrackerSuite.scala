@@ -17,7 +17,8 @@ import scala.collection.mutable.ArrayBuffer
 import scala.collection.JavaConverters._
 import scala.concurrent.duration.Duration
 
-class FabricTestArtifactTrackerSuite extends AnyFunSuite with FabricTestArtifactTrackerFailureTests {
+class FabricTestArtifactTrackerSuite extends AnyFunSuite with FabricTestArtifactTrackerFailureTests
+  with FabricArtifactCleanupRelationTests {
   private def executeSuite(suite: Suite): Vector[Event] = {
     val events = new ConcurrentLinkedQueue[Event]()
     val reporter = new Reporter {
@@ -41,6 +42,7 @@ class FabricTestArtifactTrackerSuite extends AnyFunSuite with FabricTestArtifact
       calls.add("cleanup")
       cleanupFailure.foreach(throw _)
     }
+    override protected def alignWorkspaceRuntime(): Unit = calls.add("runtime")
     override protected def createTrackedStore(): String = {
       calls.add("store")
       "test-store"
@@ -86,6 +88,7 @@ class FabricTestArtifactTrackerSuite extends AnyFunSuite with FabricTestArtifact
           calls += "cleanup"
           failure.foreach(throw _)
         }
+        override protected def alignWorkspaceRuntime(): Unit = calls += "runtime"
         override protected def createTrackedStore(): String = {
           calls += "store"
           "test-store"
@@ -102,11 +105,38 @@ class FabricTestArtifactTrackerSuite extends AnyFunSuite with FabricTestArtifact
         assert(calls == Seq("cleanup"))
         assert(failures.map(_.throwable) == Vector(failure))
       } else {
-        assert(calls == Seq("cleanup", "store", "smoke"))
+        assert(calls == Seq("cleanup", "runtime", "store", "smoke"))
         assert(failures.isEmpty)
         assert(events.count(_.isInstanceOf[TestSucceeded]) == 1)
       }
     }
+  }
+
+  test("Set the workspace runtime only for job-running suites and stop before store creation when it fails") {
+    val calls = ArrayBuffer.empty[String]
+    val cleanup = new FabricTestCleanup {
+      override lazy val fabric: Nothing = throw new IllegalStateException("Unexpected Fabric connection")
+      override protected def cleanupStaleArtifacts(): Unit = calls += "cleanup"
+      override protected def alignWorkspaceRuntime(): Unit = calls += "runtime"
+    }
+    assert(executeSuite(cleanup).count(_.isInstanceOf[TestSucceeded]) == 1)
+    assert(calls == Seq("cleanup"))
+
+    calls.clear()
+    val failure = new IllegalStateException("runtime update failed")
+    // Store creation or a smoke run would reach this fixture's Fabric connection and fail differently.
+    val smoke = new FabricSmokeTests {
+      override lazy val fabric: Nothing = throw new IllegalStateException("Unexpected Fabric connection")
+      override protected def cleanupStaleArtifacts(): Unit = calls += "cleanup"
+      override protected def alignWorkspaceRuntime(): Unit = {
+        calls += "runtime"
+        throw failure
+      }
+    }
+    val failures = executeSuite(smoke).collect { case event: TestFailed => event }
+    assert(failures.map(_.throwable) == Vector(Some(failure)))
+    assert(intercept[IllegalStateException](smoke.storeArtifactId) eq failure)
+    assert(calls == Seq("cleanup", "runtime"))
   }
 
   test("Cache workspace resolution failure before any smoke resource allocation") {
@@ -135,9 +165,9 @@ class FabricTestArtifactTrackerSuite extends AnyFunSuite with FabricTestArtifact
     assert(events.collect { case event: TestFailed => event }.isEmpty)
     assert(events.count(_.isInstanceOf[TestSucceeded]) == 4)
     val calls = suite.calls.iterator().asScala.toVector
-    assert(calls.take(3) == Vector("cleanup", "store", "executor"))
-    assert(calls.drop(3).toSet == suite.testNames)
-    assert(calls.size == 7)
+    assert(calls.take(4) == Vector("cleanup", "runtime", "store", "executor"))
+    assert(calls.drop(4).toSet == suite.testNames)
+    assert(calls.size == 8)
     assert(suite.peak.get() == FabricNotebookTests.MaxConcurrency)
     assert(suite.active.get() == 0)
     assert(suite.executorService.isTerminated)
@@ -188,7 +218,7 @@ class FabricTestArtifactTrackerSuite extends AnyFunSuite with FabricTestArtifact
     assert(failures.size == 4)
     assert(failures.forall(_.throwable.contains(failure)))
     assert(intercept[IllegalStateException](suite.storeArtifactId) eq failure)
-    assert(suite.calls.iterator().asScala.toVector == Vector("cleanup", "store"))
+    assert(suite.calls.iterator().asScala.toVector == Vector("cleanup", "runtime", "store"))
   }
 
   test("Cache failed executor setup before submitting notebooks") {
@@ -202,7 +232,7 @@ class FabricTestArtifactTrackerSuite extends AnyFunSuite with FabricTestArtifact
     val failures = executeSuite(suite).collect { case event: TestFailed => event }
     assert(failures.size == 4)
     assert(failures.forall(_.throwable.contains(failure)))
-    assert(suite.calls.iterator().asScala.toVector == Vector("cleanup", "store", "executor"))
+    assert(suite.calls.iterator().asScala.toVector == Vector("cleanup", "runtime", "store", "executor"))
   }
 
   private val cleanupNow = Instant.parse("2026-09-18T12:00:00Z")

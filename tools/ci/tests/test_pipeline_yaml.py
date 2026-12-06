@@ -6,15 +6,16 @@ bootstrap inputs, and the duplicated inline retry blocks were replaced by the
 shared helper. Run with: ``python -m pytest tools/ci/tests/test_pipeline_yaml.py``.
 """
 
+import fnmatch
 import os
 import re
-import shutil
 import subprocess
-import uuid
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tools.ci.e2e_impact import CU_OUTPUT
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BUILD_SBT = REPO_ROOT / "build.sbt"
@@ -32,10 +33,6 @@ PR_VALIDATION = REPO_ROOT / ".github" / "workflows" / "pr-validation.yml"
 PLUGINS_SBT = REPO_ROOT / "project" / "plugins.sbt"
 DEMO_DOCKERFILE = REPO_ROOT / "tools" / "docker" / "demo" / "Dockerfile"
 MINIMAL_DOCKERFILE = REPO_ROOT / "tools" / "docker" / "minimal" / "Dockerfile"
-RELEASE_COMPAT_PREREQUISITES = (
-    REPO_ROOT / ".pipelines" / "release-compat-prerequisites.txt"
-)
-ASCII_WHITESPACE = " \t\r\n\v\f"
 
 
 def _pipeline_text():
@@ -57,18 +54,22 @@ def _secret_filter(value):
     return set(value.replace(",", " ").split())
 
 
-def _fabric_certificate_script():
-    data = yaml.safe_load(FABRIC_KEY_VAULT_TPL.read_text())
-    certificate_task = next(
+def _fabric_certificate_task():
+    data = yaml.safe_load(_pipeline_text())
+    jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
+    return next(
         step
-        for step in data["steps"]
+        for step in jobs["FabricTestCertificate"]["steps"]
         if step.get("displayName") == "Get Fabric Test Certificate from Key Vault"
     )
-    return certificate_task["inputs"]["inlineScript"]
+
+
+def _fabric_certificate_script():
+    return _fabric_certificate_task()["inputs"]["inlineScript"]
 
 
 def _run_fabric_certificate_script(
-    tmp_path, account, certificate="test-pfx", az_exit=0
+    tmp_path, account, certificate="dGVzdC1wZng=", az_exit=0
 ):
     mock_az = tmp_path / "az"
     mock_az.write_text(
@@ -103,72 +104,172 @@ printf '%s' "$MOCK_CERTIFICATE"
     return result, az_args
 
 
-def _release_compat_script():
-    data = yaml.safe_load(_pipeline_text())
-    jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
-    steps = jobs["ReleaseBranchCompat"]["steps"]
-    return next(
-        step["bash"]
-        for step in steps
-        if isinstance(step, dict)
-        and step.get("displayName") == "Apply PR changes onto $(RELEASE_BRANCH)"
-    )
-
-
-def _git(repo, *args):
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, (
-        f"git {' '.join(args)} failed\nstdout:\n{result.stdout}\nstderr:\n"
-        f"{result.stderr}"
-    )
-    return result
-
-
-def _init_release_compat_scratch_repo(repo):
-    subprocess.run(
-        ["git", "init", "--initial-branch=master", str(repo)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    for key, value in (
-        ("user.name", "Release Compat Test"),
-        ("user.email", "release-compat@example.test"),
-        ("core.autocrlf", "false"),
-        ("core.hooksPath", ".git/hooks-disabled"),
-        ("commit.gpgsign", "false"),
-        ("merge.autostash", "false"),
-        ("rebase.autostash", "false"),
-    ):
-        _git(repo, "config", key, value)
-
-
-def _assert_git_clean(repo, context):
-    status = _git(repo, "status", "--short").stdout.strip()
-    assert not status, f"{context} left scratch repo dirty:\n{status}"
-
-
-def _is_normalized_prerequisite_path(path):
-    return (
-        bool(path)
-        and path == path.strip(ASCII_WHITESPACE)
-        and not any(character in path for character in "\t\r\n")
-        and not path.startswith("/")
-        and not path.endswith("/")
-        and all(part not in {"", ".", ".."} for part in path.split("/"))
-    )
-
-
 def test_pipeline_and_templates_parse():
     assert yaml.safe_load(PIPELINE.read_text()) is not None
     assert yaml.safe_load(CLEAN_ACR_PIPELINE.read_text()) is not None
     for tpl in (REPO_ROOT / "templates").glob("*.yml"):
         assert yaml.safe_load(tpl.read_text()) is not None, f"{tpl} failed to parse"
+
+
+def test_build_has_no_cu_resource_setup_or_diagnostic_only_mode():
+    data = yaml.safe_load(_pipeline_text())
+    jobs = {job["job"]: job for job in _jobs(data["jobs"])}
+    assert "ContentUnderstandingDiagnostic" not in jobs
+    for removed in (
+        "diagnoseContentUnderstanding",
+        "inspectContentUnderstandingDeployments",
+        "configureContentUnderstandingDefaults",
+        "diagnose_content_understanding",
+        "cu-analyzer-diagnostic",
+    ):
+        assert removed not in _pipeline_text()
+    for name in ("CIHelpers", "BuildAndCacheSbt"):
+        assert jobs[name].get("condition", "succeeded()") == "succeeded()"
+
+
+def test_cu_live_validation_reuses_shared_foundry_and_existing_pr_approval():
+    data = yaml.safe_load(_pipeline_text())
+    job = next(job for job in _jobs(data["jobs"]) if job["job"] == "PythonTests")
+    assert job["dependsOn"] == "BuildAndCacheSbt"
+    assert job["variables"][CU_OUTPUT] == (
+        "$[ dependencies.BuildAndCacheSbt.outputs" f"['detectTestImpact.{CU_OUTPUT}'] ]"
+    )
+    assert CU_OUTPUT not in job["condition"]
+    assert all(CU_OUTPUT not in leg for leg in job["strategy"]["matrix"].values())
+    steps = job["steps"]
+    credentials = next(
+        step
+        for step in steps
+        if step.get("displayName") == "Fetch shared Foundry key for CU"
+    )
+    live = next(
+        step
+        for step in steps
+        if step.get("displayName") == "Test Content Understanding live"
+    )
+    ordinary = next(
+        step for step in steps if step.get("displayName") == "Test Python Code"
+    )
+    packaging = next(
+        step for step in steps if step.get("displayName") == "Install and package deps"
+    )
+    snapshot = next(
+        step
+        for step in steps
+        if step.get("displayName") == "Record CU packaged JARs before coverage rebuild"
+    )
+    notebook = next(
+        step
+        for step in steps
+        if step.get("displayName")
+        == "Test Content Understanding semantic notebook live"
+    )
+    evidence = next(
+        step
+        for step in steps
+        if step.get("displayName") == "Publish Content Understanding notebook evidence"
+    )
+    published_tests = next(
+        step for step in steps if step.get("task") == "PublishTestResults@2"
+    )
+    assert steps.index(packaging) < steps.index(snapshot) < steps.index(ordinary)
+    assert "sbt publishM2" in packaging["bash"]
+    assert (
+        "python tools/ci/run_content_understanding_notebook.py --snapshot-jars"
+        in snapshot["bash"]
+    )
+    assert steps.index(ordinary) < steps.index(credentials) < steps.index(live)
+    assert steps.index(live) < steps.index(notebook) < steps.index(evidence)
+    assert steps.index(notebook) < steps.index(published_tests)
+    assert published_tests["condition"] == "succeededOrFailed()"
+    assert published_tests["inputs"]["failTaskOnFailedTests"] is True
+    assert published_tests["inputs"]["testResultsFiles"] == "**/python-test-*.xml"
+    assert credentials["inputs"] == {
+        "azureSubscription": "SynapseML OSS Build",
+        "keyVaultName": "mmlspark-build-keys",
+        "SecretsFilter": "openai-api-key-3",
+    }
+    for step in (snapshot, credentials, live, notebook):
+        assert step["condition"] == (
+            "and(succeeded(), eq(variables['PACKAGE'], 'cognitive'), "
+            f"eq(variables['{CU_OUTPUT}'], 'true'))"
+        )
+        assert not step.get("continueOnError", False)
+    assert [
+        step
+        for step in steps
+        if CU_OUTPUT in yaml.safe_dump(step)
+        or "detectTestImpact" in yaml.safe_dump(step)
+    ] == [snapshot, credentials, live, notebook]
+    assert live["env"]["CONTENT_UNDERSTANDING_API_KEY"] == "$(openai-api-key-3)"
+    assert live["env"]["CONTENT_UNDERSTANDING_TEST_PREVIEW"] == "1"
+    assert live["env"]["CONTENT_UNDERSTANDING_ENDPOINT"] == (
+        "https://synapseml-openai-3.services.ai.azure.com"
+    )
+    assert "python tools/ci/run_content_understanding_e2e.py" in live["bash"]
+    assert "retryCountOnTaskFailure" not in live
+    assert "retryCountOnTaskFailure" not in notebook
+    assert "python tools/ci/run_content_understanding_notebook.py" in notebook["bash"]
+    assert (
+        notebook["env"]["CONTENT_UNDERSTANDING_API_KEY"]
+        == live["env"]["CONTENT_UNDERSTANDING_API_KEY"]
+    )
+    assert (
+        notebook["env"]["CONTENT_UNDERSTANDING_ENDPOINT"]
+        == live["env"]["CONTENT_UNDERSTANDING_ENDPOINT"]
+    )
+    assert notebook["env"]["CONTENT_UNDERSTANDING_OUTPUT_PATH"] == (
+        "$(Agent.TempDirectory)/cu-semantic-notebook"
+    )
+    assert evidence["task"] == "PublishPipelineArtifact@1"
+    assert "succeededOrFailed()" in evidence["condition"]
+    assert "eq(variables['PACKAGE'], 'cognitive')" in evidence["condition"]
+    assert "eq(variables['cuNotebookEvidenceReady'], 'true')" in evidence["condition"]
+    assert evidence["inputs"]["targetPath"] == (
+        "$(Build.SourcesDirectory)/target/cu-semantic-notebook"
+    )
+    assert "CONTENT_UNDERSTANDING_API_KEY" not in ordinary.get("env", {})
+
+
+def _azure_subscriptions(node):
+    if isinstance(node, dict):
+        inputs = node.get("inputs")
+        if isinstance(inputs, dict) and "azureSubscription" in inputs:
+            yield inputs["azureSubscription"]
+        for value in node.values():
+            yield from _azure_subscriptions(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _azure_subscriptions(value)
+
+
+def test_public_pipeline_uses_only_its_dedicated_service_connections():
+    # The public pipeline has its own Azure service connection, separate from
+    # internal pipelines.
+    files = [PIPELINE, *sorted((REPO_ROOT / "templates").glob("*.yml"))]
+    used = {
+        name
+        for path in files
+        for name in _azure_subscriptions(yaml.safe_load(path.read_text()))
+    }
+    assert used == {"SynapseML OSS Build", "SynapseMLFabricTestCreds"}
+
+
+def test_pipeline_has_no_release_branch_replay():
+    text = _pipeline_text()
+    data = yaml.safe_load(text)
+    jobs = {job["job"] for job in _jobs(data["jobs"])}
+    assert "ReleaseBranchCompat" not in jobs
+    assert "releaseCompatRequired" not in text
+    assert not (REPO_ROOT / ".pipelines" / "release-compat-prerequisites.txt").exists()
+
+
+@pytest.mark.parametrize("event", ["trigger", "pr"])
+def test_direct_spark41_validation_remains_enabled(event):
+    data = yaml.safe_load(_pipeline_text())
+    assert "spark4.1" in data[event]["branches"]["include"]
+    jobs = {job["job"] for job in _jobs(data["jobs"])}
+    assert {"BuildAndCacheSbt", "Style", "UnitTests", "PythonTests", "Release"} <= jobs
 
 
 def test_build_has_canonical_maven_central_fallback():
@@ -279,7 +380,7 @@ def test_prewarm_job_present():
     assert "BuildAndCacheSbt" in jobs
     assert "BuildAndCacheCondaEnv" not in jobs
     prewarm = jobs["BuildAndCacheSbt"]
-    assert "condition" not in prewarm, "prewarm must run whenever sbt jobs can run"
+    assert prewarm.get("condition", "succeeded()") == "succeeded()"
     cache_steps = [
         step
         for step in prewarm["steps"]
@@ -471,7 +572,6 @@ def test_fabric_e2e_keeps_key_vault_authentication_while_disabled():
     )
     assert bootstrap_filter == {
         "fabric-test-kv-name",
-        "fabric-cert-kv-name",
         "ado-feed-token",
         "nexus-un",
         "nexus-pw",
@@ -487,18 +587,26 @@ def test_fabric_e2e_keeps_key_vault_authentication_while_disabled():
     ]
     expected_env = {
         "INTEGRATION_ENV": "$(sempy-integration-region)",
-        "INTEGRATION_ACCOUNT": "$(sempy-integration-account)",
+        "INTEGRATION_ACCOUNT": "$(fabric-certificate-account)",
         "INTEGRATION_CERTIFICATE": "$(sempy-integration-certificate)",
         "INTEGRATION_WORKSPACE_PREFIX": "$(sempy-integration-workspace-prefix)",
     }
     assert len(live_steps) == 2
     for step in live_steps:
         assert step["env"] == expected_env
-        assert step["inputs"]["azureSubscription"] == "SynapseML Build"
+        assert step["inputs"]["azureSubscription"] == "SynapseML OSS Build"
         script = step["inputs"]["inlineScript"]
         assert "fabric-spark-cli" not in script
         assert "INTEGRATION_AUTH_MODE" not in script
-    assert "authentication=key-vault" in live_steps[0]["inputs"]["inlineScript"]
+    preflight_script = live_steps[0]["inputs"]["inlineScript"]
+    assert "authentication=key-vault" in preflight_script
+    # A run without the certificate or account stops before any Fabric request.
+    guard = 'for value in "${INTEGRATION_CERTIFICATE:-}" "${INTEGRATION_ACCOUNT:-}"; do'
+    assert guard in preflight_script
+    after_guard = preflight_script.split(guard, 1)[1].split("done\n", 1)[0]
+    assert "##vso[task.logissue type=error]" in after_guard
+    assert "exit 1" in after_guard
+    assert preflight_script.index(guard) < preflight_script.index("sbt ")
     assert "fabricE2EAuthMode" not in _pipeline_text()
 
     key_vault_template = yaml.safe_load(KEY_VAULT_TPL.read_text())
@@ -513,14 +621,68 @@ def test_fabric_e2e_keeps_key_vault_authentication_while_disabled():
     )
 
     fabric_template = yaml.safe_load(FABRIC_KEY_VAULT_TPL.read_text())
-    assert len(fabric_template["steps"]) == 2
-    credential_task, certificate_task = fabric_template["steps"]
+    assert len(fabric_template["steps"]) == 1
+    credential_task = fabric_template["steps"][0]
     assert credential_task["inputs"]["KeyVaultName"] == "$(fabric-test-kv-name)"
     assert _secret_filter(credential_task["inputs"]["SecretsFilter"]) == {
         "sempy-integration-region",
         "sempy-integration-account",
         "sempy-integration-workspace-prefix",
     }
+    publish_template = yaml.safe_load(PUBLISH_TPL.read_text())
+    assert publish_template["steps"][0]["env"]["ADO-FEED-TOKEN"] == (
+        "$(ado-feed-token)"
+    )
+
+
+def test_fabric_certificate_is_read_only_on_the_approved_pool():
+    data = yaml.safe_load(_pipeline_text())
+    jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
+    certificate_job = jobs["FabricTestCertificate"]
+
+    # The certificate vault admits only this pool's network, so nothing else reads it.
+    assert certificate_job["pool"] == {"name": "ELITE-NBUtils-azurelinux3-nsp-pool"}
+    assert certificate_job["dependsOn"] == "BuildAndCacheSbt"
+    for name, job in jobs.items():
+        if name != "FabricTestCertificate":
+            assert "fabric-cert-kv-name" not in yaml.safe_dump(job), name
+            assert "ELITE-NBUtils" not in yaml.safe_dump(job), name
+    assert "fabric-cert-kv-name" not in FABRIC_KEY_VAULT_TPL.read_text()
+
+    # The job is always part of the run. A failed fetch only warns, because PRs that
+    # skip Fabric E2E fetch it just for the advisory InternalCompat; FabricE2E's
+    # preflight fails the build when the certificate is missing.
+    assert certificate_job in data["jobs"]
+    assert certificate_job["continueOnError"] is True
+    assert "fetchFabricCertificate" not in _pipeline_text()
+    assert "fabricCertificate.available" not in _pipeline_text()
+
+    # It runs whenever either consumer does, and never for forks.
+    condition = certificate_job["condition"]
+    assert "succeeded()" in condition
+    assert "ne(variables['System.PullRequest.IsFork'], 'True')" in condition
+    assert "parameters.testFabricE2E" in condition
+    assert "detectTestImpact.runFabricE2E" in condition
+    assert "eq(variables.isPR, true)" in condition
+
+    steps = certificate_job["steps"]
+    assert steps[0] == {"checkout": "none"}
+    assert steps[1]["template"] == "templates/kv.yml"
+    assert _secret_filter(steps[1]["parameters"]["secretsFilter"]) == {
+        "fabric-test-kv-name",
+        "fabric-cert-kv-name",
+    }
+    account_task, certificate_task = steps[2:]
+    assert account_task["inputs"]["KeyVaultName"] == "$(fabric-test-kv-name)"
+    assert _secret_filter(account_task["inputs"]["SecretsFilter"]) == {
+        "sempy-integration-account"
+    }
+    for task in (account_task, certificate_task):
+        assert task["inputs"]["azureSubscription"] == "SynapseMLFabricTestCreds"
+        assert task["retryCountOnTaskFailure"] == 2
+        assert not task.get("continueOnError", False)
+
+    assert certificate_task["name"] == "fabricCertificate"
     certificate_script = certificate_task["inputs"]["inlineScript"]
     assert "set -euo pipefail" in certificate_script
     assert 'certificate_secret_name="${username}-${tenant}"' in certificate_script
@@ -533,10 +695,38 @@ def test_fabric_e2e_keeps_key_vault_authentication_while_disabled():
         "FABRIC_CERT_KEY_VAULT_NAME": "$(fabric-cert-kv-name)",
         "INTEGRATION_ACCOUNT": "$(sempy-integration-account)",
     }
-    publish_template = yaml.safe_load(PUBLISH_TPL.read_text())
-    assert publish_template["steps"][0]["env"]["ADO-FEED-TOKEN"] == (
-        "$(ado-feed-token)"
+
+    mapping = (
+        "$[ dependencies.FabricTestCertificate.outputs"
+        "['fabricCertificate.certificate'] ]"
     )
+    account_mapping = (
+        "$[ dependencies.FabricTestCertificate.outputs"
+        "['fabricCertificate.account'] ]"
+    )
+    for consumer in ("FabricE2E", "InternalCompat"):
+        job = jobs[consumer]
+        assert job["dependsOn"] == ["BuildAndCacheSbt", "FabricTestCertificate"]
+        assert job["variables"]["sempy-integration-certificate"] == mapping
+    # Fabric E2E takes the account from the same fetch, so the pair always matches.
+    assert jobs["FabricE2E"]["variables"] == {
+        "sempy-integration-certificate": mapping,
+        "fabric-certificate-account": account_mapping,
+    }
+    assert "fabric-certificate-account" not in jobs["InternalCompat"]["variables"]
+
+    # Fabric E2E stays disabled on this Spark port (see
+    # test_spark41_ci_uses_supported_runtime). Without continueOnError,
+    # re-enabling it keeps its failures blocking.
+    fabric_e2e = jobs["FabricE2E"]
+    assert "continueOnError" not in fabric_e2e
+    assert fabric_e2e["condition"] is False
+    # InternalCompat stays advisory.
+    assert jobs["InternalCompat"]["continueOnError"] is True
+    # Matrix variables override job variables, so only the Scala leg receives it.
+    matrix = jobs["InternalCompat"]["strategy"]["matrix"]
+    assert matrix["python"]["sempy-integration-certificate"] == ""
+    assert "sempy-integration-certificate" not in matrix["scala"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="certificate retrieval requires Bash")
@@ -546,10 +736,12 @@ def test_fabric_certificate_lookup_derives_the_existing_secret_name(tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout == (
-        "##vso[task.setvariable variable=sempy-integration-certificate;"
-        "issecret=true]test-pfx\n"
-    )
+    assert result.stdout.splitlines() == [
+        "##vso[task.setvariable variable=certificate;"
+        "issecret=true;isoutput=true]dGVzdC1wZng=",
+        "##vso[task.setvariable variable=account;"
+        "issecret=true;isoutput=true]test-admin@test-tenant.onmicrosoft.com",
+    ]
     assert "test-admin-test-tenant" not in result.stdout
     assert az_args.read_text().splitlines() == [
         "keyvault",
@@ -568,11 +760,27 @@ def test_fabric_certificate_lookup_derives_the_existing_secret_name(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="certificate retrieval requires Bash")
+def test_fabric_certificate_lookup_joins_a_wrapped_value(tmp_path):
+    # A logging command ends at a newline, so later lines would be printed unmasked.
+    result, _ = _run_fabric_certificate_script(
+        tmp_path,
+        "test-admin@test-tenant.onmicrosoft.com",
+        certificate="dGVz\r\n  dC1w\n\tZng=\n",
+    )
+
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert len(lines) == 2
+    assert lines[0].endswith("isoutput=true]dGVzdC1wZng=")
+    assert all(line.startswith("##vso[task.setvariable ") for line in lines)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="certificate retrieval requires Bash")
 @pytest.mark.parametrize(
     ("account", "certificate", "az_exit", "expected_error"),
     [
-        ("not-an-account", "test-pfx", 0, "must use the username@tenant format"),
-        ("test@test@tenant", "test-pfx", 0, "must use the username@tenant format"),
+        ("not-an-account", "dGVzdC1wZng=", 0, "must use the username@tenant format"),
+        ("test@test@tenant", "dGVzdC1wZng=", 0, "must use the username@tenant format"),
         (
             "test-admin@test-tenant.onmicrosoft.com",
             "",
@@ -581,7 +789,31 @@ def test_fabric_certificate_lookup_derives_the_existing_secret_name(tmp_path):
         ),
         (
             "test-admin@test-tenant.onmicrosoft.com",
+            " \r\n\t",
+            0,
+            "certificate was empty",
+        ),
+        (
+            "test-admin@test-tenant.onmicrosoft.com",
             "test-pfx",
+            0,
+            "isn't valid base64",
+        ),
+        (
+            "test-admin@test-tenant.onmicrosoft.com",
+            "dGVzdA===",
+            0,
+            "isn't valid base64",
+        ),
+        (
+            "test-admin@test-tenant.onmicrosoft.com",
+            "-----BEGIN CERTIFICATE-----\ndGVzdC1wZng=\n-----END CERTIFICATE-----",
+            0,
+            "isn't valid base64",
+        ),
+        (
+            "test-admin@test-tenant.onmicrosoft.com",
+            "dGVzdC1wZng=",
             17,
             None,
         ),
@@ -595,8 +827,11 @@ def test_fabric_certificate_lookup_fails_closed(
     )
 
     assert result.returncode != 0
+    assert result.stdout == ""
     if expected_error:
         assert expected_error in result.stderr
+    if certificate.strip():
+        assert certificate.strip() not in result.stderr
     if "@" not in account:
         assert not az_args.exists()
 
@@ -662,6 +897,55 @@ def test_fabric_e2e_retains_results_and_metadata_on_failure():
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Fabric pipeline scripts require Bash")
+@pytest.mark.parametrize(
+    "missing,value",
+    [
+        ("INTEGRATION_CERTIFICATE", ""),
+        ("INTEGRATION_ACCOUNT", ""),
+        # An output the failed fetch never set, left unexpanded by the agent.
+        ("INTEGRATION_CERTIFICATE", "$(sempy-integration-certificate)"),
+        ("INTEGRATION_ACCOUNT", "$(fabric-certificate-account)"),
+    ],
+)
+def test_fabric_preflight_stops_without_certificate_or_account(
+    tmp_path, missing, value
+):
+    data = yaml.safe_load(_pipeline_text())
+    jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
+    step = next(
+        step
+        for step in jobs["FabricE2E"]["steps"]
+        if step.get("displayName") == "Fabric cleanup preflight"
+    )
+    staging = tmp_path / "staging"
+    script = step["inputs"]["inlineScript"].replace(
+        "$(Build.ArtifactStagingDirectory)", staging.as_posix()
+    )
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    sbt_called = tmp_path / "sbt-called"
+    mock_sbt = mock_bin / "sbt"
+    mock_sbt.write_text(f'#!/usr/bin/env bash\ntouch "{sbt_called.as_posix()}"\n')
+    mock_sbt.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{mock_bin}{os.pathsep}{os.environ['PATH']}",
+        "INTEGRATION_CERTIFICATE": "test-certificate",
+        "INTEGRATION_ACCOUNT": "test-admin@test-tenant.onmicrosoft.com",
+    }
+    env[missing] = value
+
+    result = subprocess.run(
+        ["bash", "-c", script], env=env, capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 1
+    assert "##vso[task.logissue type=error]" in result.stdout
+    assert not sbt_called.exists()
+    assert not (staging / "fabric-e2e").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Fabric pipeline scripts require Bash")
 @pytest.mark.parametrize("cleanup_exit,e2e_exit", [(0, 0), (17, 0), (0, 23), (None, 0)])
 def test_fabric_preflight_scripts_preserve_exit_codes_and_evidence(
     tmp_path, cleanup_exit, e2e_exit
@@ -693,6 +977,8 @@ exit "$MOCK_SBT_EXIT"
     env = os.environ.copy()
     env["PATH"] = f"{mock_bin}{os.pathsep}{env['PATH']}"
     env["MOCK_REPORTS"] = str(source / "core" / "target" / "test-reports")
+    env["INTEGRATION_CERTIFICATE"] = "test-certificate"
+    env["INTEGRATION_ACCOUNT"] = "test-admin@test-tenant.onmicrosoft.com"
 
     def run_step(name, exit_code):
         step = steps[name]
@@ -789,267 +1075,10 @@ def test_internal_python_isolates_typing_from_spark_tests():
     assert "python" in test_step["condition"]
 
 
-def test_release_compat_accepts_github_target_and_uses_one_sbt_process():
-    data = yaml.safe_load(_pipeline_text())
-    jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
-    release_compat = jobs["ReleaseBranchCompat"]
-    matrix = release_compat["strategy"]["matrix"]
-    assert set(matrix) == {"spark4.1"}
-    assert matrix["spark4.1"]["RELEASE_BRANCH"] == "spark4.1"
-
-    condition = release_compat["condition"]
-    assert "System.PullRequest.TargetBranch" in condition
-    assert "'master'" in condition
-    assert "'refs/heads/master'" in condition
-
-    steps = release_compat["steps"]
-    assert not any(step.get("task") == "AzureCLI@2" for step in steps)
-    assert not any(step.get("template") == "templates/kv.yml" for step in steps)
-
-    helper_steps = [
-        step
-        for step in steps
-        if isinstance(step, dict)
-        and step.get("displayName") == "Stage sbt retry helper for release checkout"
-    ]
-    assert len(helper_steps) == 1
-    helper_script = helper_steps[0]["bash"]
-    assert (
-        'install -m 755 tools/ci/sbt_retry.sh "$(Agent.TempDirectory)/sbt_retry.sh"'
-        in helper_script
-    )
-    assert 'test -x "$(Agent.TempDirectory)/sbt_retry.sh"' in helper_script
-
-    rebase_steps = [
-        step
-        for step in steps
-        if isinstance(step, dict)
-        and step.get("displayName") == "Apply PR changes onto $(RELEASE_BRANCH)"
-    ]
-    assert len(rebase_steps) == 1
-    assert steps.index(helper_steps[0]) < steps.index(rebase_steps[0])
-    rebase_script = rebase_steps[0]["bash"]
-    assert "PR_MERGE_HEAD=$(git rev-parse HEAD)" in rebase_script
-    assert "TARGET_HEAD=$(git rev-parse HEAD^1)" in rebase_script
-    assert "SOURCE_HEAD=$(git rev-parse HEAD^2)" in rebase_script
-    assert 'git diff --name-only -z "$TARGET_HEAD" HEAD' in rebase_script
-    assert "pipeline.yaml|CODEOWNERS" in rebase_script
-    assert "templates/*|tools/acr/*|tools/ci/*" in rebase_script
-    assert "variable=releaseCompatRequired]false" in rebase_script
-    assert "variable=releaseCompatRequired]true" in rebase_script
-    assert (
-        'git diff --binary --full-index "$TARGET_HEAD" "$PR_MERGE_HEAD"'
-        in rebase_script
-    )
-    assert "REPLAY_PATHS=()" in rebase_script
-    assert 'git cat-file -e "$PR_MERGE_HEAD:$path"' in rebase_script
-    assert 'git cat-file -e "$RELEASE_TIP:$path"' in rebase_script
-    assert "Skipping deletion already absent on $(RELEASE_BRANCH)" in rebase_script
-    assert "[ ${#REPLAY_PATHS[@]} -eq 0 ]" in rebase_script
-    assert '"${REPLAY_PATHS[@]}" > "$PATCH_PATH"' in rebase_script
-    assert 'PREREQUISITES_CONFIG=".pipelines/release-compat-prerequisites.txt"' in (
-        rebase_script
-    )
-    assert 'git show "$PR_MERGE_HEAD:$PREREQUISITES_CONFIG"' in rebase_script
-    assert '[[ ! "$PREREQUISITE" =~ ^[0-9a-fA-F]{40}$ ]]' in rebase_script
-    assert "LINE_WITHOUT_CR=\"${RAW_LINE%$'\\r'}\"" in rebase_script
-    assert r"""[[ "$SCOPED_LINE" == *$'\t'* ]]""" in rebase_script
-    assert r"""[[ "$RAW_LINE" == *$'\t'* ]]""" not in rebase_script
-    assert "PREREQUISITE=\"${SCOPED_LINE%%$'\\t'*}\"" in rebase_script
-    assert "PREREQUISITE_SCOPE=\"${SCOPED_LINE#*$'\\t'}\"" in rebase_script
-    assert "CONFIGURED_PREREQUISITE_SCOPES=()" in rebase_script
-    assert (
-        'git merge-base --is-ancestor "$PREREQUISITE" "$TARGET_HEAD"' in rebase_script
-    )
-    assert 'case "/$path/" in' in rebase_script
-    assert (
-        "Scoped prerequisite path must not have leading or trailing whitespace: $path"
-        in rebase_script
-    )
-    assert "Scoped prerequisite path must be normalized: $path" in rebase_script
-    assert 'for REPLAY_PATH in "${REPLAY_PATHS[@]}"' in rebase_script
-    assert '[ "$path" = "$REPLAY_PATH" ]' in rebase_script
-    assert 'PREREQUISITE_PATHS+=("$path")' in rebase_script
-    assert "has no paths in this PR replay; skipping" in rebase_script
-    assert rebase_script.index('case "/$path/" in') < rebase_script.index(
-        'for REPLAY_PATH in "${REPLAY_PATHS[@]}"'
-    )
-    assert 'git diff --quiet "$PREREQUISITE_PARENT" "$PREREQUISITE" --' in rebase_script
-    assert 'git cat-file -e "$PREREQUISITE_PARENT:$path"' in rebase_script
-    assert 'git rev-parse "$PREREQUISITE:$path"' in rebase_script
-    assert 'BASELINE_COMMIT="$TARGET_HEAD"' in rebase_script
-    assert 'git rev-parse "$BASELINE_COMMIT:$path"' in rebase_script
-    assert '[ "$PREREQUISITE_BLOB" != "$BASELINE_BLOB" ]' in rebase_script
-    assert '":(literal)$path"' in rebase_script
-    assert '"${PREREQUISITE_PATHSPECS[@]}"' in rebase_script
-    assert "eval " not in rebase_script
-    assert 'git rev-parse "$PREREQUISITE^1"' in rebase_script
-    guarded_dependent_parent = (
-        'if ! LATER_PARENT=$(git rev-parse "$LATER_PREREQUISITE^1" '
-        "2>/dev/null); then"
-    )
-    assert rebase_script.count(guarded_dependent_parent) == 2
-    assert (
-        rebase_script.count(
-            "Dependent release compatibility prerequisite "
-            "$LATER_PREREQUISITE has no first parent"
-        )
-        == 2
-    )
-    assert (
-        'git diff --no-renames --name-only -z "$PREREQUISITE_PARENT" "$PREREQUISITE"'
-        in rebase_script
-    )
-    release_exclusions = (
-        ".github/*|.pipelines/*|docs/*|reviews/*.md|templates/*|tools/acr/*|tools/ci/*|"
-        "tools/docker/*|tools/helm/*|website/*"
-    )
-    assert rebase_script.count(release_exclusions) == 2
-    assert (
-        'git diff --binary --full-index "$PREREQUISITE_PARENT" "$PREREQUISITE"'
-        in rebase_script
-    )
-    assert "git checkout --detach $RELEASE_TIP" in rebase_script
-    assert "git reset --hard $RELEASE_TIP" in rebase_script
-    assert 'git apply --reverse --check --index "$PREREQUISITE_PATCH"' in rebase_script
-    assert 'git apply --3way --index "$PREREQUISITE_PATCH"' in rebase_script
-    assert 'git apply --3way --index "$PATCH_PATH"' in rebase_script
-    assert rebase_script.index(
-        'git show "$PR_MERGE_HEAD:$PREREQUISITES_CONFIG"'
-    ) < rebase_script.index("git checkout --detach $RELEASE_TIP")
-    assert rebase_script.index(
-        'git apply --3way --index "$PREREQUISITE_PATCH"'
-    ) < rebase_script.index('git apply --3way --index "$PATCH_PATH"')
-    assert "git rebase" not in rebase_script
-    assert "CONFLICTING_FILES=$(git diff --name-only --diff-filter=U" in rebase_script
-    assert "before conflict detection" in rebase_script
-    assert rebase_script.count("printf '%s\\n' \"$APPLY_OUTPUT\"") == 4
-
-    cache_step = next(
-        step
-        for step in steps
-        if isinstance(step, dict) and step.get("template") == "templates/sbt_cache.yml"
-    )
-    assert steps.index(rebase_steps[0]) < steps.index(cache_step)
-    assert cache_step["parameters"]["retryScriptPath"] == (
-        "$(Agent.TempDirectory)/sbt_retry.sh"
-    )
-
-    validation_steps = [
-        step
-        for step in steps
-        if isinstance(step, dict)
-        and step.get("displayName")
-        == "Validate $(RELEASE_BRANCH) after applying PR changes"
-    ]
-    assert len(validation_steps) == 1
-    script = validation_steps[0]["bash"]
-    assert script.count("sbt $(SBT_JAVA_OPTS)") == 1
-    assert "test:compile" in script
-    assert "getDatasets" not in script
-    assert "testOnly" not in script
-    assert '"project ' not in script
-    assert "sbt_retry.sh" not in script
-    assert "for pkg in" not in script
-    assert (
-        validation_steps[0]["condition"]
-        == "and(succeeded(), eq(variables.releaseCompatRequired, 'true'))"
-    )
-
-    result_steps = [
-        step
-        for step in steps
-        if isinstance(step, dict)
-        and step.get("displayName") == "Publish $(RELEASE_BRANCH) Test Results"
-    ]
-    assert len(result_steps) == 1
-    assert "releaseCompatRequired" in result_steps[0]["condition"]
-
-
-def test_release_compat_prerequisites_have_valid_format():
-    lines = [
-        line
-        for line in RELEASE_COMPAT_PREREQUISITES.read_text().splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
-    # The list is meant to drain to empty once every validated release branch carries the
-    # backports, and the replay script already treats an absent or empty list as a no-op.
-    entries = [line.split("\t") for line in lines]
-    assert all(re.fullmatch(r"[0-9a-fA-F]{40}", fields[0]) for fields in entries)
-    assert all(all(fields[1:]) for fields in entries)
-    for _, *paths in entries:
-        assert all(_is_normalized_prerequisite_path(path) for path in paths)
-    shas = [fields[0] for fields in entries]
-    assert len(shas) == len(set(shas)), "prerequisite commits must be unique"
-
-
-@pytest.mark.skipif(os.name != "posix", reason="release replay script requires Bash")
-@pytest.mark.parametrize(
-    "changed_paths,expected_paths",
-    [
-        (["reviews/report.md"], []),
-        (["reviews/nested/report.md"], []),
-        (["reviews/check.py"], ["reviews/check.py"]),
-        (["src/contract.md"], ["src/contract.md"]),
-        (["reviews/report.md", "src/value.txt"], ["src/value.txt"]),
-    ],
-)
-def test_release_compat_distinguishes_review_records_from_code(
-    tmp_path, changed_paths, expected_paths
-):
-    repo = tmp_path / "repo"
-    origin = tmp_path / "origin.git"
-    agent_temp = tmp_path / "agent"
-    agent_temp.mkdir()
-    _init_release_compat_scratch_repo(repo)
-    (repo / "base.txt").write_text("base\n")
-    _git(repo, "add", "base.txt")
-    _git(repo, "commit", "-m", "base")
-    _git(repo, "branch", "release")
-    _git(repo, "checkout", "-b", "source")
-    for path in changed_paths:
-        target = repo / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("feature\n")
-    _git(repo, "add", "--", *changed_paths)
-    _git(repo, "commit", "-m", "feature")
-    _git(repo, "checkout", "master")
-    _git(repo, "merge", "--no-ff", "source", "-m", "merge feature")
-    subprocess.run(
-        ["git", "init", "--bare", str(origin)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    _git(repo, "remote", "add", "origin", str(origin))
-    _git(repo, "push", "origin", "master", "source", "release")
-
-    script = _release_compat_script()
-    script = script.replace("$(Agent.TempDirectory)", str(agent_temp))
-    script = script.replace("$(RELEASE_BRANCH)", "release")
-    result = subprocess.run(
-        ["bash", "-c", script],
-        cwd=repo,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    expected = str(bool(expected_paths)).lower()
-    assert f"variable=releaseCompatRequired]{expected}" in result.stdout
-    if expected_paths:
-        replayed = _git(repo, "diff", "--cached", "--name-only").stdout.splitlines()
-        assert replayed == expected_paths
-    else:
-        assert "Fetching release branch" not in result.stdout
-
-
 @pytest.mark.parametrize(
     "template,step_name",
     [
         (FABRIC_KEY_VAULT_TPL, "Get Fabric Test Credentials from Key Vault"),
-        (FABRIC_KEY_VAULT_TPL, "Get Fabric Test Certificate from Key Vault"),
         (
             REPO_ROOT / "templates" / "publish_coverage_ado.yml",
             "Publish Code Coverage to Azure DevOps",
@@ -1069,742 +1098,6 @@ def test_external_ci_steps_retry_without_ignoring_failures(template, step_name):
         assert step["inputs"]["failIfCoverageEmpty"] == (
             "${{ parameters.failIfCoverageEmpty }}"
         )
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "src/file.txt",
-        "src/file with spaces.txt",
-        "src/with  repeated internal spaces.txt",
-        ".pipelines/release-compat-prerequisites.txt",
-        "src/.hidden/file",
-        "src/.../file",
-    ],
-)
-def test_release_compat_prerequisite_path_normalization_accepts_valid_paths(path):
-    assert _is_normalized_prerequisite_path(path)
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "",
-        ".",
-        "./src/file",
-        "/src/file",
-        "src/../file",
-        "src/..",
-        "src/./file",
-        "src/.",
-        "src//file",
-        "src/file/",
-        " src/file",
-        "src/file ",
-        "\tsrc/file",
-        "src/file\t",
-        "\rsrc/file",
-        "src/file\r",
-        "\nsrc/file",
-        "src/file\n",
-    ],
-)
-def test_release_compat_prerequisite_path_normalization_rejects_invalid_paths(path):
-    assert not _is_normalized_prerequisite_path(path)
-
-
-@pytest.mark.skipif(os.name != "posix", reason="release replay script requires Bash")
-def test_release_compat_replays_prerequisite_before_pr_patch():
-    scratch_root = REPO_ROOT / "target" / f"release-compat-replay-{uuid.uuid4().hex}"
-    repo = scratch_root / "repo"
-    origin = scratch_root / "origin.git"
-    agent_temp = scratch_root / "agent"
-
-    try:
-        repo.mkdir(parents=True)
-        agent_temp.mkdir()
-        _init_release_compat_scratch_repo(repo)
-
-        source_file = repo / "src" / "value.txt"
-        source_file.parent.mkdir()
-        source_file.write_text("base\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "base")
-        base = _git(repo, "rev-parse", "HEAD").stdout.strip()
-        _git(repo, "branch", "release", base)
-
-        source_file.write_text("aad\n")
-        _git(repo, "commit", "-am", "prerequisite")
-        prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-        _git(repo, "checkout", "-b", "source")
-        prerequisite_config = repo / ".pipelines" / "release-compat-prerequisites.txt"
-        prerequisite_config.parent.mkdir()
-        prerequisite_config.write_text(f"# prerequisite\n{prerequisite}\n")
-        source_file.write_text("aad\nsearch\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "feature")
-
-        _git(repo, "checkout", "master")
-        _assert_git_clean(repo, "checkout before synthetic PR merge")
-        _git(repo, "merge", "--no-ff", "source", "-m", "merge feature")
-
-        subprocess.run(
-            ["git", "init", "--bare", str(origin)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        _git(repo, "remote", "add", "origin", str(origin))
-        _git(repo, "push", "origin", "master", "source", "release")
-
-        script = _release_compat_script()
-        script = script.replace("$(Agent.TempDirectory)", str(agent_temp))
-        script = script.replace("$(RELEASE_BRANCH)", "release")
-        result = subprocess.run(
-            ["bash", "-c", script],
-            cwd=repo,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-        assert (
-            result.returncode == 0
-        ), f"release replay failed\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        assert source_file.read_text() == "aad\nsearch\n"
-        assert _git(repo, "diff", "--cached", "--name-only").stdout.splitlines() == [
-            "src/value.txt"
-        ]
-        assert f"Prerequisite {prerequisite} applies cleanly" in result.stdout
-        assert "PR changes apply cleanly onto release" in result.stdout
-    finally:
-        shutil.rmtree(scratch_root, ignore_errors=True)
-
-
-@pytest.mark.skipif(os.name != "posix", reason="release replay script requires Bash")
-def test_release_compat_replays_prerequisite_rename_without_leaving_source():
-    scratch_root = REPO_ROOT / "target" / f"release-compat-rename-{uuid.uuid4().hex}"
-    repo = scratch_root / "repo"
-    origin = scratch_root / "origin.git"
-    agent_temp = scratch_root / "agent"
-
-    try:
-        repo.mkdir(parents=True)
-        agent_temp.mkdir()
-        _init_release_compat_scratch_repo(repo)
-
-        value_file = repo / "src" / "value.txt"
-        old_file = repo / "src" / "old.txt"
-        new_file = repo / "src" / "new.txt"
-        value_file.parent.mkdir()
-        value_file.write_text("base\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "base")
-        base = _git(repo, "rev-parse", "HEAD").stdout.strip()
-        _git(repo, "branch", "release", base)
-
-        old_file.write_text("prerequisite\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "add prerequisite source")
-        add_prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-        _git(
-            repo, "mv", str(old_file.relative_to(repo)), str(new_file.relative_to(repo))
-        )
-        _git(repo, "commit", "-m", "rename prerequisite source")
-        rename_prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-        _git(repo, "checkout", "-b", "source")
-        prerequisite_config = repo / ".pipelines" / "release-compat-prerequisites.txt"
-        prerequisite_config.parent.mkdir()
-        prerequisite_config.write_text(f"{add_prerequisite}\n{rename_prerequisite}\n")
-        value_file.write_text("feature\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "feature")
-
-        _git(repo, "checkout", "master")
-        _assert_git_clean(repo, "checkout before synthetic rename PR merge")
-        _git(repo, "merge", "--no-ff", "source", "-m", "merge feature")
-
-        subprocess.run(
-            ["git", "init", "--bare", str(origin)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        _git(repo, "remote", "add", "origin", str(origin))
-        _git(repo, "push", "origin", "master", "source", "release")
-
-        script = _release_compat_script()
-        script = script.replace("$(Agent.TempDirectory)", str(agent_temp))
-        script = script.replace("$(RELEASE_BRANCH)", "release")
-        result = subprocess.run(
-            ["bash", "-c", script],
-            cwd=repo,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-        assert (
-            result.returncode == 0
-        ), f"release replay failed\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        assert not old_file.exists()
-        assert new_file.read_text() == "prerequisite\n"
-        assert value_file.read_text() == "feature\n"
-        assert _git(repo, "diff", "--cached", "--name-only").stdout.splitlines() == [
-            "src/new.txt",
-            "src/value.txt",
-        ]
-        assert f"Prerequisite {add_prerequisite} applies cleanly" in result.stdout
-        assert f"Prerequisite {rename_prerequisite} applies cleanly" in result.stdout
-        assert "PR changes apply cleanly onto release" in result.stdout
-    finally:
-        shutil.rmtree(scratch_root, ignore_errors=True)
-
-
-def _run_release_compat_with_scoped_config(scope):
-    scratch_root = (
-        REPO_ROOT / "target" / f"release-compat-invalid-path-{uuid.uuid4().hex}"
-    )
-    repo = scratch_root / "repo"
-    origin = scratch_root / "origin.git"
-    agent_temp = scratch_root / "agent"
-
-    try:
-        repo.mkdir(parents=True)
-        agent_temp.mkdir()
-        _init_release_compat_scratch_repo(repo)
-
-        pr_file = repo / "src" / "pr.txt"
-        pr_file.parent.mkdir()
-        pr_file.write_text("release base\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "base")
-        base = _git(repo, "rev-parse", "HEAD").stdout.strip()
-        _git(repo, "branch", "release", base)
-
-        _git(repo, "commit", "--allow-empty", "-m", "prerequisite marker")
-        prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-        _git(repo, "checkout", "-b", "source")
-        prerequisite_config = repo / ".pipelines" / "release-compat-prerequisites.txt"
-        prerequisite_config.parent.mkdir()
-        prerequisite_config.write_bytes(f"{prerequisite}\t{scope}".encode())
-        pr_file.write_text("pull request change\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "feature with invalid prerequisite path")
-
-        target = _git(repo, "rev-parse", "master").stdout.strip()
-        source = _git(repo, "rev-parse", "source").stdout.strip()
-        source_tree = _git(repo, "rev-parse", f"{source}^{{tree}}").stdout.strip()
-        merge_commit = _git(
-            repo,
-            "commit-tree",
-            source_tree,
-            "-p",
-            target,
-            "-p",
-            source,
-            "-m",
-            "merge feature",
-        ).stdout.strip()
-        _git(repo, "checkout", "--detach", merge_commit)
-        _assert_git_clean(repo, "synthetic PR merge checkout")
-
-        subprocess.run(
-            ["git", "init", "--bare", str(origin)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        _git(repo, "remote", "add", "origin", str(origin))
-        _git(repo, "push", "origin", "master", "source", "release")
-
-        script = _release_compat_script()
-        script = script.replace("$(Agent.TempDirectory)", str(agent_temp))
-        script = script.replace("$(RELEASE_BRANCH)", "release")
-        result = subprocess.run(
-            ["bash", "-c", script],
-            cwd=repo,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-        return result
-    finally:
-        shutil.rmtree(scratch_root, ignore_errors=True)
-
-
-@pytest.mark.skipif(os.name != "posix", reason="release replay script requires Bash")
-@pytest.mark.parametrize(
-    "invalid_path",
-    [
-        "src/./scoped.txt",
-        "src//scoped.txt",
-        "src/scoped.txt/",
-        "src/scoped.txt/.",
-    ],
-    ids=["dot-segment", "repeated-slash", "trailing-slash", "terminal-dot"],
-)
-def test_release_compat_rejects_non_normalized_scoped_paths(invalid_path):
-    result = _run_release_compat_with_scoped_config(f"{invalid_path}\n")
-
-    assert result.returncode != 0
-    assert (
-        f"Scoped prerequisite path must be normalized: {invalid_path}" in result.stdout
-    )
-
-
-@pytest.mark.skipif(os.name != "posix", reason="release replay script requires Bash")
-@pytest.mark.parametrize(
-    ("scope", "expected_error"),
-    [
-        (
-            " src/scoped.txt\n",
-            "Scoped prerequisite path must not have leading or trailing whitespace",
-        ),
-        (
-            "src/scoped.txt \n",
-            "Scoped prerequisite path must not have leading or trailing whitespace",
-        ),
-        (
-            "src/scoped.txt \r\n",
-            "Scoped prerequisite path must not have leading or trailing whitespace",
-        ),
-        (
-            "src/scoped.txt \tsrc/other.txt\r\n",
-            "Scoped prerequisite path must not have leading or trailing whitespace",
-        ),
-        (
-            "src/scoped.txt\t src/other.txt\r\n",
-            "Scoped prerequisite path must not have leading or trailing whitespace",
-        ),
-        ("\tsrc/scoped.txt\r\n", "contains an empty path"),
-        ("src/scoped.txt\t\r\n", "contains an empty path"),
-    ],
-    ids=[
-        "leading-space",
-        "trailing-space",
-        "trailing-space-crlf",
-        "first-path-trailing-space",
-        "second-path-leading-space",
-        "leading-tab",
-        "trailing-tab-crlf",
-    ],
-)
-def test_release_compat_rejects_scoped_path_field_whitespace(scope, expected_error):
-    result = _run_release_compat_with_scoped_config(scope)
-
-    assert result.returncode != 0
-    assert expected_error in result.stdout
-
-
-@pytest.mark.skipif(os.name != "posix", reason="release replay script requires Bash")
-@pytest.mark.parametrize(
-    ("config_prefix", "scoped_path", "config_suffix"),
-    [
-        ("", "src/scoped.txt", "\n"),
-        ("", "src/scoped.txt", "\r\n"),
-        ("  ", "src/scoped.txt", "\r\n"),
-        ("", "src/scoped file.txt", "\n"),
-    ],
-    ids=["normalized", "crlf", "leading-sha-whitespace", "internal-space"],
-)
-def test_release_compat_replays_scoped_missing_file_prerequisite_full_overlap(
-    config_prefix, scoped_path, config_suffix
-):
-    scratch_root = REPO_ROOT / "target" / f"release-compat-scoped-{uuid.uuid4().hex}"
-    repo = scratch_root / "repo"
-    origin = scratch_root / "origin.git"
-    agent_temp = scratch_root / "agent"
-
-    try:
-        repo.mkdir(parents=True)
-        agent_temp.mkdir()
-        _init_release_compat_scratch_repo(repo)
-
-        base_file = repo / "base.txt"
-        base_file.write_text("release base\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "base")
-        base = _git(repo, "rev-parse", "HEAD").stdout.strip()
-        _git(repo, "branch", "release", base)
-
-        scoped_file = repo / scoped_path
-        unrelated_file = repo / "src" / "unrelated.txt"
-        scoped_file.parent.mkdir()
-        scoped_file.write_text("target baseline\n")
-        unrelated_file.write_text("must not be replayed\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "prerequisite adds target files")
-        prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-        _git(repo, "checkout", "-b", "source")
-        prerequisite_config = repo / ".pipelines" / "release-compat-prerequisites.txt"
-        prerequisite_config.parent.mkdir()
-        prerequisite_config.write_bytes(
-            (f"{config_prefix}{prerequisite}\t{scoped_path}{config_suffix}").encode()
-        )
-        scoped_file.write_text("pull request change\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "feature modifies scoped file")
-
-        _git(repo, "checkout", "master")
-        _assert_git_clean(repo, "checkout before synthetic PR merge")
-        _git(repo, "merge", "--no-ff", "source", "-m", "merge feature")
-
-        subprocess.run(
-            ["git", "init", "--bare", str(origin)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        _git(repo, "remote", "add", "origin", str(origin))
-        _git(repo, "push", "origin", "master", "source", "release")
-
-        script = _release_compat_script()
-        script = script.replace("$(Agent.TempDirectory)", str(agent_temp))
-        script = script.replace("$(RELEASE_BRANCH)", "release")
-        result = subprocess.run(
-            ["bash", "-c", script],
-            cwd=repo,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-        assert result.returncode == 0, (
-            f"scoped release replay failed\nstdout:\n{result.stdout}\n"
-            f"stderr:\n{result.stderr}"
-        )
-        assert scoped_file.read_text() == "pull request change\n"
-        assert not unrelated_file.exists()
-        assert _git(repo, "diff", "--cached", "--name-only").stdout.splitlines() == [
-            scoped_path
-        ]
-        assert f"Prerequisite {prerequisite} applies cleanly" in result.stdout
-        assert "PR changes apply cleanly onto release" in result.stdout
-    finally:
-        shutil.rmtree(scratch_root, ignore_errors=True)
-
-
-@pytest.mark.skipif(os.name != "posix", reason="release replay script requires Bash")
-def test_release_compat_skips_scoped_prerequisite_for_unrelated_pr_path():
-    scratch_root = REPO_ROOT / "target" / f"release-compat-unrelated-{uuid.uuid4().hex}"
-    repo = scratch_root / "repo"
-    origin = scratch_root / "origin.git"
-    agent_temp = scratch_root / "agent"
-
-    try:
-        repo.mkdir(parents=True)
-        agent_temp.mkdir()
-        _init_release_compat_scratch_repo(repo)
-
-        pr_file = repo / "src" / "pr.txt"
-        pr_file.parent.mkdir()
-        pr_file.write_text("release base\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "base")
-        base = _git(repo, "rev-parse", "HEAD").stdout.strip()
-        _git(repo, "branch", "release", base)
-
-        scoped_file = repo / "src" / "scoped.txt"
-        _git(repo, "commit", "--allow-empty", "-m", "prerequisite marker")
-        prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-        _git(repo, "checkout", "-b", "source")
-        prerequisite_config = repo / ".pipelines" / "release-compat-prerequisites.txt"
-        prerequisite_config.parent.mkdir()
-        prerequisite_config.write_text(f"{prerequisite}\tsrc/scoped.txt\n")
-        pr_file.write_text("pull request change\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "feature modifies unrelated file")
-
-        _git(repo, "checkout", "master")
-        _assert_git_clean(repo, "checkout before synthetic PR merge")
-        _git(repo, "merge", "--no-ff", "source", "-m", "merge feature")
-
-        subprocess.run(
-            ["git", "init", "--bare", str(origin)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        _git(repo, "remote", "add", "origin", str(origin))
-        _git(repo, "push", "origin", "master", "source", "release")
-
-        script = _release_compat_script()
-        script = script.replace("$(Agent.TempDirectory)", str(agent_temp))
-        script = script.replace("$(RELEASE_BRANCH)", "release")
-        result = subprocess.run(
-            ["bash", "-c", script],
-            cwd=repo,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-        assert result.returncode == 0, (
-            f"unrelated-path release replay failed\nstdout:\n{result.stdout}\n"
-            f"stderr:\n{result.stderr}"
-        )
-        assert pr_file.read_text() == "pull request change\n"
-        assert not scoped_file.exists()
-        assert _git(repo, "diff", "--cached", "--name-only").stdout.splitlines() == [
-            "src/pr.txt"
-        ]
-        assert (
-            f"Scoped prerequisite {prerequisite} has no paths in this PR replay; skipping"
-            in result.stdout
-        )
-        assert f"Prerequisite {prerequisite} applies cleanly" not in result.stdout
-        assert "PR changes apply cleanly onto release" in result.stdout
-    finally:
-        shutil.rmtree(scratch_root, ignore_errors=True)
-
-
-@pytest.mark.skipif(os.name != "posix", reason="release replay script requires Bash")
-def test_release_compat_replays_scoped_baseline_for_later_prerequisite():
-    scratch_root = REPO_ROOT / "target" / f"release-compat-dependent-{uuid.uuid4().hex}"
-    repo = scratch_root / "repo"
-    origin = scratch_root / "origin.git"
-    agent_temp = scratch_root / "agent"
-
-    try:
-        repo.mkdir(parents=True)
-        agent_temp.mkdir()
-        _init_release_compat_scratch_repo(repo)
-
-        pr_file = repo / "src" / "pr.txt"
-        pr_file.parent.mkdir()
-        pr_file.write_text("release base\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "base")
-        base = _git(repo, "rev-parse", "HEAD").stdout.strip()
-        _git(repo, "branch", "release", base)
-
-        scoped_file = repo / "src" / "scoped.txt"
-        scoped_file.write_text("target baseline\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "add scoped baseline")
-        scoped_prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-        scoped_file.write_text("dependent prerequisite\n")
-        _git(repo, "commit", "-am", "modify scoped baseline")
-        dependent_prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-        _git(repo, "checkout", "-b", "source")
-        prerequisite_config = repo / ".pipelines" / "release-compat-prerequisites.txt"
-        prerequisite_config.parent.mkdir()
-        prerequisite_config.write_text(
-            f"{scoped_prerequisite}\tsrc/scoped.txt\n{dependent_prerequisite}\n"
-        )
-        pr_file.write_text("pull request change\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "feature modifies unrelated file")
-
-        _git(repo, "checkout", "master")
-        _assert_git_clean(repo, "checkout before synthetic PR merge")
-        _git(repo, "merge", "--no-ff", "source", "-m", "merge feature")
-
-        subprocess.run(
-            ["git", "init", "--bare", str(origin)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        _git(repo, "remote", "add", "origin", str(origin))
-        _git(repo, "push", "origin", "master", "source", "release")
-
-        script = _release_compat_script()
-        script = script.replace("$(Agent.TempDirectory)", str(agent_temp))
-        script = script.replace("$(RELEASE_BRANCH)", "release")
-        result = subprocess.run(
-            ["bash", "-c", script],
-            cwd=repo,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-        assert result.returncode == 0, (
-            f"dependent release replay failed\nstdout:\n{result.stdout}\n"
-            f"stderr:\n{result.stderr}"
-        )
-        assert pr_file.read_text() == "pull request change\n"
-        assert scoped_file.read_text() == "dependent prerequisite\n"
-        assert _git(repo, "diff", "--cached", "--name-only").stdout.splitlines() == [
-            "src/pr.txt",
-            "src/scoped.txt",
-        ]
-        assert (
-            f"Scoped prerequisite {scoped_prerequisite} path src/scoped.txt "
-            f"is required by later prerequisite {dependent_prerequisite}"
-            in result.stdout
-        )
-        assert "PR changes apply cleanly onto release" in result.stdout
-    finally:
-        shutil.rmtree(scratch_root, ignore_errors=True)
-
-
-@pytest.mark.parametrize("modify_scoped_path", [False, True])
-@pytest.mark.skipif(os.name != "posix", reason="release replay script requires Bash")
-def test_release_compat_reports_dependent_prerequisite_without_parent(
-    modify_scoped_path,
-):
-    scratch_root = (
-        REPO_ROOT
-        / "target"
-        / (f"release-compat-parent-{modify_scoped_path}-{uuid.uuid4().hex}")
-    )
-    repo = scratch_root / "repo"
-    origin = scratch_root / "origin.git"
-    agent_temp = scratch_root / "agent"
-
-    try:
-        repo.mkdir(parents=True)
-        agent_temp.mkdir()
-        _init_release_compat_scratch_repo(repo)
-
-        base_file = repo / "src" / "base.txt"
-        base_file.parent.mkdir()
-        base_file.write_text("release base\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "root base")
-        root_prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-        _git(repo, "branch", "release", root_prerequisite)
-
-        scoped_file = repo / "src" / "scoped.txt"
-        scoped_file.write_text("scoped baseline\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "add scoped baseline")
-        scoped_prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-        _git(repo, "checkout", "-b", "source")
-        prerequisite_config = repo / ".pipelines" / "release-compat-prerequisites.txt"
-        prerequisite_config.parent.mkdir()
-        prerequisite_config.write_text(
-            f"{scoped_prerequisite}\tsrc/scoped.txt\n{root_prerequisite}\n"
-        )
-        if modify_scoped_path:
-            scoped_file.write_text("pull request change\n")
-        else:
-            pr_file = repo / "src" / "pr.txt"
-            pr_file.write_text("pull request change\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "feature change")
-
-        _git(repo, "checkout", "master")
-        _assert_git_clean(repo, "checkout before synthetic PR merge")
-        _git(repo, "merge", "--no-ff", "source", "-m", "merge feature")
-
-        subprocess.run(
-            ["git", "init", "--bare", str(origin)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        _git(repo, "remote", "add", "origin", str(origin))
-        _git(repo, "push", "origin", "master", "source", "release")
-
-        script = _release_compat_script()
-        script = script.replace("$(Agent.TempDirectory)", str(agent_temp))
-        script = script.replace("$(RELEASE_BRANCH)", "release")
-        result = subprocess.run(
-            ["bash", "-c", script],
-            cwd=repo,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-        assert result.returncode == 1
-        assert (
-            "##vso[task.logissue type=error]Dependent release compatibility "
-            f"prerequisite {root_prerequisite} has no first parent" in result.stdout
-        )
-        assert "fatal:" not in result.stderr
-    finally:
-        shutil.rmtree(scratch_root, ignore_errors=True)
-
-
-@pytest.mark.skipif(os.name != "posix", reason="release replay script requires Bash")
-def test_release_compat_replays_only_partial_scoped_path_intersection():
-    scratch_root = REPO_ROOT / "target" / f"release-compat-partial-{uuid.uuid4().hex}"
-    repo = scratch_root / "repo"
-    origin = scratch_root / "origin.git"
-    agent_temp = scratch_root / "agent"
-
-    try:
-        repo.mkdir(parents=True)
-        agent_temp.mkdir()
-        _init_release_compat_scratch_repo(repo)
-
-        base_file = repo / "base.txt"
-        base_file.write_text("release base\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "base")
-        base = _git(repo, "rev-parse", "HEAD").stdout.strip()
-        _git(repo, "branch", "release", base)
-
-        intersecting_file = repo / "src" / "intersecting.txt"
-        nonintersecting_file = repo / "src" / "nonintersecting.txt"
-        intersecting_file.parent.mkdir()
-        intersecting_file.write_text("target baseline\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "prerequisite adds intersecting file")
-        prerequisite = _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-        _git(repo, "checkout", "-b", "source")
-        prerequisite_config = repo / ".pipelines" / "release-compat-prerequisites.txt"
-        prerequisite_config.parent.mkdir()
-        prerequisite_config.write_text(
-            f"{prerequisite}\tsrc/intersecting.txt\tsrc/nonintersecting.txt\n"
-        )
-        intersecting_file.write_text("pull request change\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-m", "feature modifies one scoped file")
-
-        _git(repo, "checkout", "master")
-        _assert_git_clean(repo, "checkout before synthetic PR merge")
-        _git(repo, "merge", "--no-ff", "source", "-m", "merge feature")
-
-        subprocess.run(
-            ["git", "init", "--bare", str(origin)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        _git(repo, "remote", "add", "origin", str(origin))
-        _git(repo, "push", "origin", "master", "source", "release")
-
-        script = _release_compat_script()
-        script = script.replace("$(Agent.TempDirectory)", str(agent_temp))
-        script = script.replace("$(RELEASE_BRANCH)", "release")
-        result = subprocess.run(
-            ["bash", "-c", script],
-            cwd=repo,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-        assert result.returncode == 0, (
-            f"partial scoped release replay failed\nstdout:\n{result.stdout}\n"
-            f"stderr:\n{result.stderr}"
-        )
-        assert intersecting_file.read_text() == "pull request change\n"
-        assert not nonintersecting_file.exists()
-        assert _git(repo, "diff", "--cached", "--name-only").stdout.splitlines() == [
-            "src/intersecting.txt"
-        ]
-        assert f"Prerequisite {prerequisite} applies cleanly" in result.stdout
-        assert "PR changes apply cleanly onto release" in result.stdout
-    finally:
-        shutil.rmtree(scratch_root, ignore_errors=True)
 
 
 def test_acr_cleanup_is_schedule_only_and_uses_dedicated_identity():
@@ -1843,6 +1136,85 @@ def test_non_azure_setup_steps_do_not_authenticate_with_azure_cli():
             )
             assert "bash" in step, f"{job_name}/{display_name} should be a Bash step"
             assert step.get("task") != "AzureCLI@2"
+
+
+def test_recovery_job_requires_delta_and_process_tests_without_cloud_credentials():
+    data = yaml.safe_load(_pipeline_text())
+    jobs = {job["job"]: job for job in _jobs(data["jobs"])}
+    recovery = jobs["AIPromptRecovery"]
+    assert recovery["condition"] == jobs["UnitTests"]["condition"]
+    assert recovery["dependsOn"] == "BuildAndCacheSbt"
+    assert not recovery.get("continueOnError", False)
+    steps = recovery["steps"]
+    templates = [step["template"] for step in steps if "template" in step]
+    assert templates == ["templates/java_setup.yml", "templates/sbt_cache.yml"]
+    assert not any(
+        step.get("task") in {"AzureCLI@2", "AzureKeyVault@2"} for step in steps
+    )
+    run = next(step for step in steps if step.get("displayName") == "Test recovery")
+    assert run["env"]["SYNAPSEML_REQUIRE_DELTA_TESTS"] == "true"
+    assert run["env"]["AIPROMPT_RUN_PROCESS_TESTS"] == "true"
+    lanes = recovery["strategy"]["matrix"]
+    assert len(lanes) == 4
+    assert lanes["durable"]["RECOVERY_HEAP"] == "4g"
+    assert all(lane["RECOVERY_HEAP"] in {"3g", "4g"} for lane in lanes.values())
+    assert "-J-Xmx$(RECOVERY_HEAP)" in run["bash"]
+    assert "set -euo pipefail" in run["bash"]
+    assert re.search(
+        r'cognitive / libraryDependencies \+= "io.delta" %% "delta-spark" % "[^"]+" % Test',
+        run["bash"],
+    )
+    assert not run.get("continueOnError", False)
+    publish = next(step for step in steps if step.get("task") == "PublishTestResults@2")
+    assert publish["condition"] == "succeededOrFailed()"
+    assert publish["inputs"]["failTaskOnFailedTests"] is True
+    assert publish["inputs"]["failTaskOnMissingResultsFile"] is True
+
+
+def test_recovery_job_selects_and_publishes_every_delta_suite():
+    data = yaml.safe_load(_pipeline_text())
+    recovery = next(
+        job for job in _jobs(data["jobs"]) if job["job"] == "AIPromptRecovery"
+    )
+    run = next(
+        step for step in recovery["steps"] if step.get("displayName") == "Test recovery"
+    )
+    assert '"cognitive/testOnly $(RECOVERY_SUITES)"' in run["bash"]
+    lanes = recovery["strategy"]["matrix"]
+    selectors = [
+        selector
+        for lane in lanes.values()
+        for selector in lane["RECOVERY_SUITES"].split()
+    ]
+    sources = (
+        REPO_ROOT
+        / "cognitive/src/test/scala/com/microsoft/azure/synapse/ml/services/ai"
+    )
+    suites = [
+        suite
+        for source in sources.glob("*Suite.scala")
+        for suite in re.findall(
+            r"class\s+(\w+)\s+extends\s+AIPromptOutputTestBase\b", source.read_text()
+        )
+    ]
+    assert suites
+    assert "AIPromptStorageProcessSuite" in suites
+    assert "AIRecoveryJsonSuite" in suites
+    publish = next(
+        step for step in recovery["steps"] if step.get("task") == "PublishTestResults@2"
+    )
+    reports = publish["inputs"]["testResultsFiles"].splitlines()
+    for suite in suites:
+        assert (
+            sum(fnmatch.fnmatchcase(suite, selector) for selector in selectors) == 1
+        ), suite
+        report = (
+            "cognitive/target/test-reports/"
+            f"TEST-com.microsoft.azure.synapse.ml.services.ai.{suite}.xml"
+        )
+        assert any(fnmatch.fnmatchcase(report, pattern) for pattern in reports), suite
+    for selector in selectors:
+        assert any(fnmatch.fnmatchcase(suite, selector) for suite in suites), selector
 
 
 def test_build_docker_allows_time_for_both_image_builds():
@@ -2006,9 +1378,21 @@ def test_every_sbt_running_job_waits_for_the_prewarm_cache():
         if isinstance(depends_on, str):
             depends_on = [depends_on]
         condition = job.get("condition")
-        gated_by_success = (
-            condition is None or condition is False or "succeeded()" in condition
+        # A disabled job never runs, so it needs no success gate.
+        conditions = (
+            []
+            if condition is False
+            else [condition]
+            if condition is not None
+            else [
+                branch["condition"]
+                for key, branch in job.items()
+                if key.startswith("${{")
+                and isinstance(branch, dict)
+                and "condition" in branch
+            ]
         )
+        gated_by_success = all("succeeded()" in c for c in conditions)
         if runs_sbt and (
             not uses_cache
             or "BuildAndCacheSbt" not in depends_on
