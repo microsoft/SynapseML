@@ -31,6 +31,7 @@ import scala.collection.JavaConverters._
 import scala.collection.mutable
 import scala.language.existentials
 
+// scalastyle:off file.size.limit
 trait HasServiceParams extends Params {
   def getVectorParam(p: ServiceParam[_]): String = {
     this.getOrDefault(p).right.get
