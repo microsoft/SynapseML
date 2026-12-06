@@ -1180,7 +1180,7 @@ jobs:
         RECOVERY_SUITES: '*AIPromptOutput*'
         RECOVERY_HEAP: '3g'
       durable:
-        RECOVERY_SUITES: '*AIPromptDurable* *AIPromptSessionTeardownSuite'
+        RECOVERY_SUITES: '*AIPromptDurable* *AIPromptSessionTeardownSuite *ContentUnderstandingDurable*'
         RECOVERY_HEAP: '4g'
       recovery:
         RECOVERY_SUITES: '*AIPromptRecovery*'
@@ -1206,7 +1206,9 @@ jobs:
       displayName: 'Publish recovery test results'
       condition: succeededOrFailed()
       inputs:
-        testResultsFiles: 'cognitive/target/test-reports/TEST-com.microsoft.azure.synapse.ml.services.ai.*.xml'
+        testResultsFiles: |
+          cognitive/target/test-reports/TEST-com.microsoft.azure.synapse.ml.services.ai.*.xml
+          cognitive/target/test-reports/TEST-com.microsoft.azure.synapse.ml.services.contentunderstanding.*.xml
         failTaskOnFailedTests: true
         failTaskOnMissingResultsFile: true
 

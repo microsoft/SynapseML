@@ -1110,35 +1110,40 @@ def test_recovery_job_selects_and_publishes_every_delta_suite():
         for lane in lanes.values()
         for selector in lane["RECOVERY_SUITES"].split()
     ]
-    sources = (
-        REPO_ROOT
-        / "cognitive/src/test/scala/com/microsoft/azure/synapse/ml/services/ai"
+    test_root = (
+        REPO_ROOT / "cognitive/src/test/scala/com/microsoft/azure/synapse/ml/services"
     )
+    delta_bases = {
+        "ai": "AIPromptOutputTestBase",
+        "contentunderstanding": "ContentUnderstandingDurableTestBase",
+    }
     suites = [
-        suite
-        for source in sources.glob("*Suite.scala")
+        (package, suite)
+        for package, base in delta_bases.items()
+        for source in (test_root / package).glob("*Suite.scala")
         for suite in re.findall(
-            r"class\s+(\w+)\s+extends\s+AIPromptOutputTestBase\b", source.read_text()
+            rf"class\s+(\w+)\s+extends\s+{base}\b", source.read_text()
         )
     ]
-    assert suites
-    assert "AIPromptStorageProcessSuite" in suites
-    assert "AIRecoveryJsonSuite" in suites
+    names = [suite for _, suite in suites]
+    assert "AIPromptStorageProcessSuite" in names
+    assert "AIRecoveryJsonSuite" in names
+    assert "ContentUnderstandingDurableRecoverySuite" in names
     publish = next(
         step for step in recovery["steps"] if step.get("task") == "PublishTestResults@2"
     )
     reports = publish["inputs"]["testResultsFiles"].splitlines()
-    for suite in suites:
+    for package, suite in suites:
         assert (
             sum(fnmatch.fnmatchcase(suite, selector) for selector in selectors) == 1
         ), suite
         report = (
             "cognitive/target/test-reports/"
-            f"TEST-com.microsoft.azure.synapse.ml.services.ai.{suite}.xml"
+            f"TEST-com.microsoft.azure.synapse.ml.services.{package}.{suite}.xml"
         )
         assert any(fnmatch.fnmatchcase(report, pattern) for pattern in reports), suite
     for selector in selectors:
-        assert any(fnmatch.fnmatchcase(suite, selector) for suite in suites), selector
+        assert any(fnmatch.fnmatchcase(suite, selector) for suite in names), selector
 
 
 def test_build_docker_allows_time_for_both_image_builds():
