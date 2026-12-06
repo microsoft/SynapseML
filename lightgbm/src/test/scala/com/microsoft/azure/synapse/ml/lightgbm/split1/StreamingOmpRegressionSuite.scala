@@ -9,6 +9,7 @@ import com.microsoft.azure.synapse.ml.lightgbm.dataset.ReferenceDatasetUtils
 import org.apache.commons.io.FileUtils
 import org.apache.logging.log4j.Level
 import org.apache.logging.log4j.core.config.Configurator
+import org.apache.spark.launcher.JavaModuleOptions
 import org.apache.spark.ml.linalg.Vectors
 import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.functions.col
@@ -41,13 +42,14 @@ class StreamingOmpRegressionSuite extends TestBase {
       try {
         val log = new File(directory, "probe.log")
         val java = new File(System.getProperty("java.home"), "bin/java").getAbsolutePath
-        val crashOptions = if (System.getProperty("java.specification.version") == "1.8") {
+        val jvmOptions = if (System.getProperty("java.specification.version") == "1.8") {
           Seq.empty[String]
         } else {
-          Seq("-XX:-CreateCoredumpOnCrash")
+          // The child does not inherit sbt's Test javaOptions; Spark's Kryo needs these opens on Java 17.
+          Seq("-XX:-CreateCoredumpOnCrash") ++ JavaModuleOptions.defaultModuleOptionArray()
         }
         val command = Seq("/bin/sh", "-c", "ulimit -c 0 && exec \"$@\"", "streaming-omp",
-          java, "-Xms256m", "-Xmx2g", "-XX:ActiveProcessorCount=8") ++ crashOptions ++ Seq(
+          java, "-Xms256m", "-Xmx2g", "-XX:ActiveProcessorCount=8") ++ jvmOptions ++ Seq(
           s"-Djava.io.tmpdir=${directory.getAbsolutePath}",
           s"-XX:ErrorFile=${new File(directory, "native-error.log").getAbsolutePath}",
           "-cp", runtimeClasspath, StreamingOmpRegressionProbe.getClass.getName.stripSuffix("$"), scenario)
