@@ -13,8 +13,8 @@ npm ci
 Use `npm audit` to check the complete locked dependency tree. Security overrides
 in `package.json` keep transitive dependencies on patched releases without
 downgrading Docusaurus. Run `npm test` and `npm run build` after updating them;
-the tests cover shell quoting, math rendering, CSS optimization, and worker-pool
-compatibility. KaTeX's
+the tests cover shell quoting, math rendering, CSS optimization, worker-pool
+compatibility, and redirect header stripping. KaTeX's
 stylesheet is bundled from the same package as its renderer.
 
 `braces@3.0.3` remains affected by

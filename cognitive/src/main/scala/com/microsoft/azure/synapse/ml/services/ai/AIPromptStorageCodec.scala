@@ -10,7 +10,7 @@ import org.apache.spark.sql.types._
 import spray.json._
 
 /** The on-disk schema is deliberately independent of Spark's arbitrary UDT deserializer. */
-private[ai] object AIPromptStorageCodec extends DurableSchemaCodec {
+private[ml] object AIPromptStorageCodec extends DurableSchemaCodec {
   private val VectorTag = "aiprompt-vector-v1"
   private val PrimitiveTypes = Seq(StringType, BinaryType, BooleanType, ByteType, ShortType,
     IntegerType, LongType, FloatType, DoubleType, DateType, TimestampType, TimestampNTZType)

@@ -40,7 +40,7 @@ class AIPromptSessionFileSystem extends LocalFileSystem {
   }
 }
 
-private[ai] object AIPromptDeltaTestSession extends SparkSessionManagement {
+private[ml] object AIPromptDeltaTestSession extends SparkSessionManagement {
   def hasDelta: Boolean = Try(Class.forName("org.apache.spark.sql.delta.sources.DeltaDataSource")).isSuccess
 
   override def stopSparkSession(): Unit = {
