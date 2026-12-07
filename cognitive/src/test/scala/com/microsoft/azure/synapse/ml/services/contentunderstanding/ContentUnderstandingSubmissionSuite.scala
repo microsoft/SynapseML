@@ -26,6 +26,8 @@ import scala.concurrent.{ExecutionContext, Promise}
 import scala.concurrent.duration._
 import scala.util.{Try, Using}
 
+// Master's copy is at the 800-line limit; the Scala 2.13 SetProxy replacement below adds lines.
+// scalastyle:off file.size.limit
 private[contentunderstanding] object ContentUnderstandingSubmissionSuite {
   @volatile var RejectionObserved: CountDownLatch = new CountDownLatch(0)
 }
