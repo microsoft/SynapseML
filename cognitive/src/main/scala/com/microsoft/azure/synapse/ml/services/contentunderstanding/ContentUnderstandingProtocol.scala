@@ -4,8 +4,8 @@
 package com.microsoft.azure.synapse.ml.services.contentunderstanding
 
 import com.microsoft.azure.synapse.ml.core.schema.SparkBindings
-import com.microsoft.azure.synapse.ml.io.http.{AsyncClient, HTTPRequestData, HTTPResponseData, HTTPSchema,
-  RequestLineData}
+import com.microsoft.azure.synapse.ml.io.http.{HTTPRequestData, HTTPResponseData, HTTPSchema,
+  RequestCancellation, RequestLineData}
 import com.microsoft.azure.synapse.ml.io.http.HandlingUtils.HandlerFunc
 import com.microsoft.azure.synapse.ml.services.contentunderstanding.ContentUnderstandingTransport.{
   WireResponse, admissionRejected}
@@ -114,36 +114,34 @@ private[contentunderstanding] object ContentUnderstandingProtocol {
   private class ResponseTooLarge extends RuntimeException
 
   private[contentunderstanding] object DeadlineControl {
-    case class Deadline(future: ScheduledFuture[_], fired: AtomicBoolean,
-                        cancellation: Option[ScheduledFuture[_]] = None) {
-      def hasExpired(budget: ContentUnderstandingBudget): Boolean = fired.get() || budget.remainingMs == 0
+    case class Deadline(future: ScheduledFuture[_], claimed: AtomicBoolean, expired: AtomicBoolean,
+                        cancellation: Option[ScheduledFuture[_]]) {
+      def hasExpired(budget: ContentUnderstandingBudget): Boolean = expired.get() || budget.remainingMs == 0
     }
 
     def schedule(request: HttpRequestBase, delayMs: Long): Deadline = {
-      val fired = new AtomicBoolean(false)
+      val claimed = new AtomicBoolean(false)
+      val expired = new AtomicBoolean(false)
       val future = DeadlineExecutor.schedule(new Runnable {
         override def run(): Unit = {
-          fired.set(true)
-          request.abort()
+          if (claimed.compareAndSet(false, true)) {
+            expired.set(true)
+            request.abort()
+          }
         }
       }, delayMs, TimeUnit.MILLISECONDS)
-      val cancellation = AsyncClient.currentTaskContext.map { owner =>
-        DeadlineExecutor.scheduleWithFixedDelay(new Runnable {
-          override def run(): Unit = {
-            if ((owner.isInterrupted() || owner.isCompleted()) && fired.compareAndSet(false, true)) {
-              request.abort()
-            }
-          }
-        }, 0L, ContentUnderstandingBudget.CancellationPollMs, TimeUnit.MILLISECONDS)
+      val pollMs = ContentUnderstandingBudget.CancellationPollMs
+      val cancellation = RequestCancellation.current.watch(DeadlineExecutor, pollMs, pollMs) {
+        if (claimed.compareAndSet(false, true)) request.abort()
       }
-      Deadline(future, fired, cancellation)
+      Deadline(future, claimed, expired, cancellation)
     }
 
     def release(request: HttpRequestBase, deadline: Deadline): Unit = {
       deadline.future.cancel(false)
       deadline.cancellation.foreach(_.cancel(false))
       // Requests are not reused; response/client cleanup owns a request already being aborted.
-      if (!deadline.fired.get()) {
+      if (deadline.claimed.compareAndSet(false, true)) {
         request.releaseConnection()
       }
     }
@@ -254,12 +252,14 @@ private[contentunderstanding] object ContentUnderstandingProtocol {
     case other => other.compactPrint
   }
 
-  private[contentunderstanding] def checkInterrupted(): Unit = {
-    if (AsyncClient.isTaskCancelled) {
-      throw new CancellationException("The owning Spark task has ended.")
-    }
+  private[contentunderstanding] def checkInterrupted(): Unit = checkInterrupted(None)
+
+  private def checkInterrupted(cause: Option[Throwable]): Unit = {
+    RequestCancellation.checkCancelled(cause)
     if (Thread.currentThread().isInterrupted) {
-      throw new InterruptedException("Content Understanding request interrupted.")
+      val error = new InterruptedException("Content Understanding request interrupted.")
+      cause.foreach(error.initCause)
+      throw error
     }
   }
 
@@ -363,6 +363,7 @@ private[contentunderstanding] object ContentUnderstandingProtocol {
     var location = Option.empty[String]
     var retryAfter = Option.empty[String]
     try {
+      checkInterrupted()
       val response = client.execute(request, context)
       try {
         code = response.getStatusLine.getStatusCode
@@ -379,14 +380,14 @@ private[contentunderstanding] object ContentUnderstandingProtocol {
           "Response exceeded maxResponseBytes. Use explicit input ranges or increase the configured bound.")))
       case error: UnknownHostException =>
         request.abort()
-        checkInterrupted()
+        checkInterrupted(Some(error))
         val failure = BudgetedDnsResolver.diagnostic(error, deadline.hasExpired(budget))
         WireResponse(code, "", location, retryAfter, Some(failure), transportFailure = true, notSent = true,
           expiredBeforeDispatch = BudgetedDnsResolver.expiredBeforeDispatch(error))
       case error: InterruptedIOException if Thread.currentThread().isInterrupted => throw error
       case error: IOException =>
         request.abort()
-        checkInterrupted()
+        checkInterrupted(Some(error))
         val notSent = code == 0 && !ContentUnderstandingTransport.hasStartedWriting(context)
         val expired = deadline.hasExpired(budget)
         val failure = if (admissionRejected(data.requestLine.method, code, location)) {

@@ -4,22 +4,27 @@
 package com.microsoft.azure.synapse.ml.services.contentunderstanding
 
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
-import com.microsoft.azure.synapse.ml.io.http.{HeaderData, HTTPRequestData}
-import org.apache.http.client.methods.HttpGet
+import com.microsoft.azure.synapse.ml.io.http.{AsyncHTTPClient, HeaderData, HTTPRequestData, HTTPResponseData,
+  SingleThreadedHTTPClient}
+import org.apache.http.client.methods.{HttpGet, HttpPost}
 import org.apache.http.conn.DnsResolver
+import org.apache.spark.TaskContextTestSupport
 import org.apache.spark.ml.param.ParamMap
 import org.apache.spark.sql.{Dataset, Row}
 import org.apache.spark.sql.functions.{col, udf}
 import org.apache.spark.sql.types.{MapType, StringType, StructType}
 
-import java.io.InterruptedIOException
+import java.io.{InterruptedIOException, IOException}
 import java.net.InetAddress
 import java.time.{ZoneOffset, ZonedDateTime}
 import java.time.format.DateTimeFormatter
-import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.{CancellationException, CountDownLatch, TimeUnit}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
+import scala.concurrent.{ExecutionContext, Promise}
+import scala.concurrent.duration._
+import scala.util.{Try, Using}
 
 private[contentunderstanding] object ContentUnderstandingSubmissionSuite {
   @volatile var RejectionObserved: CountDownLatch = new CountDownLatch(0)
@@ -28,6 +33,82 @@ private[contentunderstanding] object ContentUnderstandingSubmissionSuite {
 class ContentUnderstandingSubmissionSuite extends TestBase {
   import ContentUnderstandingFixtures.{Accepted, LocationPath, Running, Succeeded}
   import ContentUnderstandingStub.withReplies
+  test("task completion aborts the CU request before its operation deadline") {
+    val context = new TaskContextTestSupport.ControlledContext(() => ())
+    val aborted = new CountDownLatch(1)
+    val resets = new AtomicInteger()
+    val request = new HttpGet("https://unused.invalid") {
+      override def abort(): Unit = aborted.countDown()
+      override def releaseConnection(): Unit = { resets.incrementAndGet(); () }
+    }
+    val deadline = TaskContextTestSupport.withContext(context) {
+      ContentUnderstandingProtocol.DeadlineControl.schedule(request, TimeUnit.MINUTES.toMillis(1))
+    }
+    try {
+      context.complete()
+      assert(aborted.await(5, TimeUnit.SECONDS))
+      assert(!deadline.future.isDone)
+      assert(!deadline.hasExpired(new ContentUnderstandingBudget(60000)))
+    } finally ContentUnderstandingProtocol.DeadlineControl.release(request, deadline)
+    assert(resets.get() == 0)
+  }
+
+  test("deadline expiry and normal release claim exclusive ownership of request cleanup") {
+    for (expires <- Seq(true, false)) {
+      val task = new TaskContextTestSupport.ControlledContext(() => ())
+      val aborted = new CountDownLatch(1)
+      val resets = new AtomicInteger()
+      val request = new HttpGet("https://unused.invalid") {
+        override def abort(): Unit = aborted.countDown()
+        override def releaseConnection(): Unit = { resets.incrementAndGet(); () }
+      }
+      val deadline = TaskContextTestSupport.withContext(task) {
+        ContentUnderstandingProtocol.DeadlineControl.schedule(request, if (expires) 0L else 60000L)
+      }
+      try {
+        if (expires) assert(aborted.await(5, TimeUnit.SECONDS))
+      } finally ContentUnderstandingProtocol.DeadlineControl.release(request, deadline)
+      task.complete()
+      assert(deadline.hasExpired(new ContentUnderstandingBudget(60000)) == expires)
+      assert(deadline.cancellation.exists(_.isCancelled) && (expires || deadline.future.isCancelled))
+      assert(resets.get() == (if (expires) 0 else 1))
+    }
+  }
+
+  test("closing a taskless bounded scope waits for an in-flight CU submission to stop locally") {
+    val received = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    Using.Manager { use =>
+      val server = use(new ContentUnderstandingStub(_ => {
+        received.countDown()
+        release.await(60, TimeUnit.SECONDS)
+        Accepted
+      }))
+      val settings = ContentUnderstandingProtocol.Settings(server.endpoint, 60000, 1, 0, 1024, 60000,
+        sharedAnalyzer = false, sharedModels = false)
+      val submit = ContentUnderstandingProtocol.rowHandler(settings, "submit")
+      val finished = Promise[HTTPResponseData]()
+      // The async HTTP thread is not interrupted by the bounded pool's shutdown.
+      val inner = use(new AsyncHTTPClient((http, data) => {
+        val result = Try(submit(http, data))
+        finished.complete(result)
+        result.get
+      }, 1, 60.seconds, 60000)(ExecutionContext.global))
+      val outer = use(new SingleThreadedHTTPClient((_, data) =>
+        inner.sendRequestsWithContext(Iterator.single(inner.RequestWithContext(Some(data), None))).next().response.get,
+        60000))
+      val post = new HTTPRequestData(new HttpPost(server.endpoint + "/analyze"))
+      val pending = use(outer.sendCancellableRequestsWithContext(
+        Iterator.single(outer.RequestWithContext(Some(post), None)), 1, 60.seconds))
+      try {
+        assert(pending.hasNext && received.await(5, TimeUnit.SECONDS))
+        pending.close()
+        val stopped = finished.future.value.getOrElse(fail("close returned before the CU worker stopped"))
+        assert(intercept[CancellationException](stopped.get).getCause.isInstanceOf[IOException])
+        assert(server.requests.map(_.method) == Seq("POST"))
+      } finally release.countDown()
+    }.get
+  }
 
   private def stage(server: ContentUnderstandingStub): ContentUnderstanding =
     new ContentUnderstanding().setEndpoint(server.endpoint).setOutputCol("result").setErrorCol("error")

@@ -20,6 +20,23 @@ import scala.concurrent.duration._
 import scala.util.Using
 
 class VerifyCancellableRequests extends TestBase {
+  test("bounded retries outside a request scope stop after Spark cancels the first send") {
+    val task = new TaskContextTestSupport.ControlledContext(() => ())
+    val calls = new AtomicInteger()
+    Using.resource(VerifyBoundedRequests.client(() => {
+      calls.incrementAndGet()
+      task.interrupt()
+      throw new java.io.IOException("connection closed")
+    })) { client =>
+      TaskContextTestSupport.withContext(task) {
+        val request = new HTTPRequestData(new HttpPost("http://unused.invalid"))
+        assert(intercept[CancellationException](HandlingUtils.bounded(0, 0)(client, request))
+          .getMessage == "Synthetic task cancellation")
+        assert(calls.get() == 1)
+      }
+    }
+  }
+
   test("cancellation infrastructure does not retain the task classloader while request workers inherit it") {
     val previousLoader = Thread.currentThread().getContextClassLoader
     val libraryLoader = classOf[SingleThreadedHTTPClient].getClassLoader

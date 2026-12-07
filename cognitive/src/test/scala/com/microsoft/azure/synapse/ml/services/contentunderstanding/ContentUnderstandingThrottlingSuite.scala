@@ -4,14 +4,20 @@
 package com.microsoft.azure.synapse.ml.services.contentunderstanding
 
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
-import com.microsoft.azure.synapse.ml.io.http.HTTPRequestData
-import org.apache.http.HttpStatus
+import com.microsoft.azure.synapse.ml.io.http.{AsyncHTTPClient, HTTPRequestData, HTTPSchema, SingleThreadedHTTPClient}
+import org.apache.http.{HttpRequest, HttpRequestInterceptor, HttpStatus}
 import org.apache.http.client.methods.{HttpGet, HttpPost}
+import org.apache.http.impl.client.HttpClients
+import org.apache.http.protocol.HttpContext
+import org.apache.spark.TaskContextTestSupport
 import org.apache.spark.sql.Row
 
-import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.{CancellationException, CountDownLatch, TimeUnit}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.collection.mutable.ArrayBuffer
+import scala.concurrent.{Await, ExecutionContext, Promise}
+import scala.concurrent.duration._
+import scala.util.{Try, Using}
 
 class ContentUnderstandingThrottlingSuite extends TestBase {
   import ContentUnderstandingFixtures.{
@@ -25,6 +31,171 @@ class ContentUnderstandingThrottlingSuite extends TestBase {
   private def result(transformer: ContentUnderstanding): ContentUnderstandingResponse =
     ContentUnderstandingResponse.makeFromRowConverter(
       transformer.transform(spark.range(0L, 1L, 1L, 1)).head().getAs[Row]("result"))
+
+  test("cancellation during CU request construction prevents dispatch without a cancellation-aware resolver") {
+    withReplies(Seq(accepted)) { server =>
+      val task = new TaskContextTestSupport.ControlledContext(() => ())
+      val post = new HttpPost(server.endpoint + "/analyze") {
+        override def abort(): Unit = () // Isolate the synchronous guard from the cancellation watcher.
+      }
+      val data = new HTTPRequestData(post) {
+        override def toHTTPCore: HttpPost = {
+          task.complete()
+          post
+        }
+      }
+      val settings = ContentUnderstandingProtocol.Settings(server.endpoint, 5000, 1, 0, 1024, 60000,
+        sharedAnalyzer = false, sharedModels = false)
+      Using.resource(HttpClients.createDefault()) { client =>
+        TaskContextTestSupport.withContext(task) {
+          intercept[CancellationException] {
+            ContentUnderstandingProtocol.exchange(client, settings, data, new ContentUnderstandingBudget(60000),
+              analysis = true, context = new ContentUnderstandingThrottling.Context)
+          }
+        }
+      }
+      assert(server.requests.isEmpty)
+    }
+  }
+
+  test("cancellation during Fabric token refresh prevents the authorized POST replay") {
+    withReplies(Seq(ContentUnderstandingStubReply(401, ""), accepted)) { server =>
+      val task = new TaskContextTestSupport.ControlledContext(() => ())
+      val refreshes = new AtomicInteger()
+      val auth = FabricAuth(() => "MwcToken first", _ => {
+        refreshes.incrementAndGet()
+        task.complete()
+        "MwcToken refreshed"
+      })
+      val settings = ContentUnderstandingProtocol.Settings(server.endpoint, 5000, 1, 0, 1024, 60000,
+        sharedAnalyzer = false, sharedModels = false, fabricAuth = Some(auth))
+      val post = new HttpPost(server.endpoint + "/analyze")
+      post.setHeader(HTTPRequestData.FabricAuthMarkerHeader, "true")
+      post.setHeader("Authorization", ContentUnderstandingFabricAuth.PendingAuthorization)
+      Using.resource(HttpClients.createDefault()) { client =>
+        TaskContextTestSupport.withContext(task) {
+          intercept[CancellationException] {
+            ContentUnderstandingProtocol.exchange(client, settings, new HTTPRequestData(post),
+              new ContentUnderstandingBudget(60000), analysis = true,
+              context = new ContentUnderstandingThrottling.Context)
+          }
+        }
+      }
+      assert(refreshes.get() == 1 && server.requests.map(_.method) == Seq("POST"))
+    }
+  }
+
+  test("transport failures retain the DNS cause on cancellation and the IO cause on thread interruption") {
+    withReplies(Seq(accepted)) { server =>
+      for (dns <- Seq(true, false)) {
+        val task = new TaskContextTestSupport.ControlledContext(() => ())
+        val cause = if (dns) new java.net.UnknownHostException() else new java.io.IOException()
+        val attempts = new AtomicInteger()
+        val interceptor = new HttpRequestInterceptor {
+          override def process(request: HttpRequest, context: HttpContext): Unit = {
+            attempts.incrementAndGet()
+            if (dns) task.complete() else Thread.currentThread().interrupt()
+            throw cause
+          }
+        }
+        val settings = ContentUnderstandingProtocol.Settings(server.endpoint, 5000, 1, 0, 1024, 60000,
+          sharedAnalyzer = false, sharedModels = false)
+        Using.resource(HttpClients.custom().disableAutomaticRetries().addInterceptorFirst(interceptor).build()) {
+          client => TaskContextTestSupport.withContext(task) {
+            def send(): Unit = {
+              val data = new HTTPRequestData(new HttpPost(server.endpoint))
+              ContentUnderstandingProtocol.exchange(client, settings, data, new ContentUnderstandingBudget(60000),
+                analysis = true, context = new ContentUnderstandingThrottling.Context)
+              ()
+            }
+            try {
+              val error = if (dns) intercept[CancellationException](send()) else intercept[InterruptedException](send())
+              assert(error.getCause eq cause)
+              assert(attempts.get() == 1)
+            } finally Thread.interrupted()
+          }
+        }
+      }
+      assert(server.requests.isEmpty)
+    }
+  }
+
+  test("deadline and task completion both run but only one aborts the request") {
+    val task = new TaskContextTestSupport.ControlledContext(() => ())
+    val aborts = new AtomicInteger()
+    val aborted = new CountDownLatch(1)
+    val resets = new AtomicInteger()
+    val request = new HttpGet("https://unused.invalid") {
+      override def abort(): Unit = { aborts.incrementAndGet(); aborted.countDown() }
+      override def releaseConnection(): Unit = { resets.incrementAndGet(); () }
+    }
+    task.complete()
+    val deadline = TaskContextTestSupport.withContext(task) {
+      ContentUnderstandingProtocol.DeadlineControl.schedule(request, TimeUnit.SECONDS.toMillis(2))
+    }
+    try {
+      intercept[CancellationException](deadline.cancellation.get.get(5, TimeUnit.SECONDS))
+      assert(aborted.await(5, TimeUnit.SECONDS))
+      deadline.future.get(5, TimeUnit.SECONDS)
+      assert(!deadline.hasExpired(new ContentUnderstandingBudget(60000)))
+    } finally ContentUnderstandingProtocol.DeadlineControl.release(request, deadline)
+    assert(aborts.get() == 1 && resets.get() == 0)
+  }
+
+  test("closing a taskless scope during Retry-After stops its async worker without replay") {
+    withReplies(Seq(ContentUnderstandingStubReply(429, "", Map("Retry-After" -> "30")), accepted)) { server =>
+      val waiting = new CountDownLatch(1)
+      val finished = Promise[ContentUnderstandingResponse]()
+      val budget = new ContentUnderstandingBudget(60000) {
+        override def pause(delay: Long, onTick: () => Unit): Unit = super.pause(delay, () => {
+          onTick()
+          waiting.countDown()
+        })
+      }
+      val settings = ContentUnderstandingProtocol.Settings(server.endpoint, 5000, 1, 0, 1024, 60000,
+        sharedAnalyzer = false, sharedModels = false, retryThrottledRequests = true)
+      Using.Manager { use =>
+        val inner = use(new AsyncHTTPClient((_, data) => {
+          val result = Try(ContentUnderstandingProtocol.execute(settings, data, "submit",
+            budgetOverride = Some(budget)))
+          finished.complete(result)
+          HTTPSchema.stringToResponse(result.get.status, 200, "OK")
+        }, 1, 60.seconds, 60000)(ExecutionContext.global))
+        val outer = use(new SingleThreadedHTTPClient((_, data) =>
+          inner.sendRequestsWithContext(Iterator.single(inner.RequestWithContext(Some(data), None)))
+            .next().response.get,
+          60000))
+        val data = new HTTPRequestData(new HttpPost(server.endpoint + "/analyze"))
+        val pending = use(outer.sendCancellableRequestsWithContext(
+          Iterator.single(outer.RequestWithContext(Some(data), None)), 1, 60.seconds))
+        assert(pending.hasNext && waiting.await(5, TimeUnit.SECONDS))
+        pending.close()
+        intercept[CancellationException](Await.result(finished.future, Duration.Zero))
+        assert(server.requests.map(_.method) == Seq("POST"))
+      }.get
+    }
+  }
+
+  test("task completion during Retry-After prevents a second submission") {
+    val context = new TaskContextTestSupport.ControlledContext(() => ())
+    val budget = new ContentUnderstandingBudget(10000) {
+      override def pause(delay: Long, onTick: () => Unit): Unit = super.pause(delay, () => {
+        onTick()
+        context.complete()
+      })
+    }
+    withReplies(Seq(ContentUnderstandingStubReply(429, "", Map("Retry-After" -> "2")), accepted)) { server =>
+      val settings = ContentUnderstandingProtocol.Settings(server.endpoint + AnalyzersPath,
+        1000, 1, 0, 1024, 10000, sharedAnalyzer = false, sharedModels = false, retryThrottledRequests = true)
+      val request = new HTTPRequestData(new HttpPost(server.endpoint + AnalyzersPath + "/prebuilt-read:analyze"))
+      TaskContextTestSupport.withContext(context) {
+        intercept[CancellationException] {
+          ContentUnderstandingProtocol.execute(settings, request, "submit", budgetOverride = Some(budget))
+        }
+      }
+      assert(server.requests.map(_.method) == Seq("POST"))
+    }
+  }
 
   test("opt-in submission throttling honors Retry-After beyond the operation budget") {
     val throttled = ContentUnderstandingStubReply(429, """{"error":{"code":"TooManyRequests"}}""",
