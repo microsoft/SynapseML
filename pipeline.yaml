@@ -316,9 +316,9 @@ jobs:
   timeoutInMinutes: 15
   cancelTimeoutInMinutes: 0
   pool:
-    name: ELITE-NBUtils-azurelinux3-nsp-pool
-  # Run the tasks in the image that other users of this pool rely on for the
-  # Azure CLI, rather than depending on the pool host's toolchain.
+    name: synapseml-ci-nsp-pool
+  # The image has the Azure CLI, so the job doesn't depend on the pool host's
+  # toolchain.
   container: mcr.microsoft.com/onebranch/azurelinux/build:3.0
   steps:
     - checkout: none
