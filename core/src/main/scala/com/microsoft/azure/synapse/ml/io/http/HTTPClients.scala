@@ -81,7 +81,11 @@ private[ml] trait HTTPClient extends BaseClient
     ).getOrElse(ResponseWithContext(None, request.context))
   }
 
-  // Outside a Spark task, callers must close the iterator if they do not consume it fully.
+  /** Close a partially consumed iterator, especially outside Spark where no task listener does so.
+    * Close signals nested requests and waits for local workers within one shared drain budget.
+    * A cleanup failure means quiescence could not be confirmed; cancellation cannot undo a remote submission.
+    * A failure to start an abort thread can propagate an OutOfMemoryError.
+    */
   private[ml] def sendCancellableRequestsWithContext(requests: Iterator[RequestWithContext],
                                                      concurrency: Int,
                                                      timeout: Duration): Iterator[ResponseWithContext]
