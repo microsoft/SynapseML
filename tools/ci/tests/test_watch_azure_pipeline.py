@@ -518,12 +518,7 @@ class WatchAzurePipelineTests(unittest.TestCase):
                     self.assertNotIn("private", output.getvalue())
         for response, message in (
             (
-                subprocess.CompletedProcess(
-                    [],
-                    1,
-                    json.dumps(snapshot("COMPLETED", "SUCCESS")),
-                    "private diagnostic",
-                ),
+                subprocess.CompletedProcess([], 1, "", "private diagnostic"),
                 "gh pr view query failed (exit 1).",
             ),
             (
