@@ -48,27 +48,22 @@ private[ml] trait SingleThreadedClient extends BaseClient {
 }
 
 object AsyncClient {
-  private val Owner = new ThreadLocal[TaskContext]()
-
+  // JVM compatibility forwarders. New callers should use RequestCancellation directly.
   private[ml] def currentTaskContext: Option[TaskContext] =
-    Option(Owner.get()).orElse(Option(TaskContext.get()))
+    RequestCancellation.current.task
 
+  /** Compatibility accessor: a bounded owner can be cancelled even outside Spark. */
   private[ml] def isTaskCancelled: Boolean =
-    currentTaskContext.exists(task => task.isInterrupted() || task.isCompleted())
+    RequestCancellation.isCancelled
 
-  private def withTaskContext[T](task: Option[TaskContext])(body: => T): T = {
-    val previous = Owner.get()
-    task.foreach(Owner.set)
+  private def runWorker[T](owner: RequestCancellation)(body: => T): T = RequestCancellation.withOwner(owner) {
     try {
-      if (isTaskCancelled) throw new CancellationException("The owning Spark task has ended.")
-      body
+      owner.withAsyncAdmission(body)
     } catch {
       case error: InterruptedException =>
         // InterruptedException otherwise escapes Future without completing its promise.
         Thread.interrupted()
         throw new CancellationException("The asynchronous request was interrupted.").initCause(error)
-    } finally {
-      if (previous == null) Owner.remove() else Owner.set(previous)
     }
   }
 }
@@ -78,17 +73,25 @@ abstract class AsyncClient(val concurrency: Int,
                           (implicit val ec: ExecutionContext)
   extends BaseClient {
 
+  // Preserve the existing global dispatcher; tests can hold queued workers before admission.
+  private[http] def workerContext: ExecutionContext = ExecutionContext.global
+
   protected def sendRequestWithContext(request: RequestWithContext): ResponseWithContext
 
   override def sendRequestsWithContext
   (requests: Iterator[RequestWithContext]): Iterator[ResponseWithContext] = {
-    val task = AsyncClient.currentTaskContext
-    val futureResponses = requests.map(r => Future {
-      AsyncClient.withTaskContext(task) {
-        sendRequestWithContext(r)
+    val owner = RequestCancellation.current
+    val futureResponses = new Iterator[Future[ResponseWithContext]] {
+      override def hasNext: Boolean = {
+        owner.checkCancelled()
+        requests.hasNext
       }
-    }(ExecutionContext.global)
-    )
+      override def next(): Future[ResponseWithContext] = {
+        owner.checkCancelled()
+        val request = requests.next()
+        Future(AsyncClient.runWorker(owner)(sendRequestWithContext(request)))(workerContext)
+      }
+    }
     AsyncUtils.bufferedAwait(futureResponses, concurrency, timeout)
   }
 }
