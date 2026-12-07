@@ -98,11 +98,9 @@ bypassed.
 
 ## Conservative PR notebook E2E selection
 
-`e2e_impact.py` can skip the five Databricks CPU jobs and one Databricks GPU job
-for the isolated inputs below. Mixed changes take the union; any unrecognized
-path keeps all enabled notebook E2E jobs selected.
-
-Fabric E2E remains disabled on this Spark port regardless of the selector output.
+`e2e_impact.py` can skip the five Databricks CPU jobs, one Databricks GPU job,
+and Fabric E2E for the isolated inputs below. Mixed changes take the union;
+any unrecognized path enables all seven notebook jobs.
 
 | Paths allowed to skip notebook E2E | Why notebook execution is independent |
 | --- | --- |
@@ -122,7 +120,7 @@ verified dependency model first.
 
 All production changes, Scala test changes, shared fixtures, resources,
 notebooks, build/dependency files, pipeline/templates, and CI helpers run all
-enabled notebook E2E jobs. There is no blanket Markdown exemption:
+notebook E2E jobs. There is no blanket Markdown exemption:
 `ONNXRuntimeDependencySuite` reads the ONNX documentation, and website samples
 execute Markdown. The former Databricks detector's broad test/tooling exemptions
 and CPU/GPU module assumptions are removed.
@@ -140,8 +138,9 @@ Set the queue parameter `fullTests=true` to bypass notebook-family selection as 
 `/azp run` comment uses the default parameters and cannot set this override.
 For an unfiltered rerun, use Azure Pipelines **Run pipeline** against the PR's
 `refs/pull/<number>/merge` ref, not its source branch. Manual runs retain all notebook families.
-Explicit family-disable parameters still apply; "full" does not enable
-previously disabled suites.
+Existing
+explicit family-disable parameters and the Fabric fork credential restriction
+are unchanged; "full" does not enable previously disabled suites.
 
 The independent `CIHelpers` job runs `python3 -m pytest tools/ci/tests/ -q` on
 every build. It has no cloud credentials or Spark dependency; dependency

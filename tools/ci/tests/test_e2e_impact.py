@@ -628,10 +628,6 @@ def test_pipeline_gates_only_audited_families_and_keeps_full_schedule():
             ]
         )
         assert conditions
-        if job == "FabricE2E":
-            # Fabric E2E stays disabled on this Spark port.
-            assert conditions == [False]
-            conditions = []
         for condition in conditions:
             assert (
                 "ne(dependencies.BuildAndCacheSbt.outputs"
