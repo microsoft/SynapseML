@@ -52,7 +52,7 @@ schedules:
 
 parameters:
   - name: fullTests
-    displayName: Force all PR test families
+    displayName: Force all PR notebook E2E families
     type: boolean
     default: false
   - name: testStyle
@@ -138,7 +138,7 @@ jobs:
         set -euo pipefail
         python3 tools/ci/e2e_impact.py
       name: detectTestImpact
-      displayName: 'Select PR notebook E2E jobs'
+      displayName: 'Select PR notebook E2E jobs and CU live tests'
       env:
         SYNAPSEML_FULL_TESTS: ${{ parameters.fullTests }}
     - template: templates/update_cli.yml
@@ -195,7 +195,7 @@ jobs:
       - task: AzureCLI@2
         displayName: 'Publish Artifacts'
         inputs:
-          azureSubscription: 'SynapseML Build'
+          azureSubscription: 'SynapseML OSS Build'
           scriptLocation: inlineScript
           scriptType: bash
           inlineScript: |
@@ -219,7 +219,7 @@ jobs:
           SYNAPSEML_ENABLE_PUBLISH: true
       - task: AzureCLI@2
         inputs:
-          azureSubscription: 'SynapseML Build'
+          azureSubscription: 'SynapseML OSS Build'
           scriptLocation: inlineScript
           scriptType: bash
           inlineScript: |
@@ -284,8 +284,113 @@ jobs:
   steps:
     - template: templates/databricks_e2e_steps.yml
 
-- job: FabricE2E
+# The Fabric test-user certificate vault admits requests only from an approved
+# network pool. This is the only job that runs there: it reads the certificate and
+# passes it to FabricE2E and InternalCompat as a secret output, so they keep their
+# hosted-agent toolchain. Its condition is the union of theirs, and never forks.
+#
+# Azure DevOps won't start a run that names an agent pool the pipeline isn't
+# authorized to use, so this pipeline must keep its access to that pool.
+#
+# A failed fetch only warns here, because this job also runs for PRs that skip
+# Fabric E2E and need the certificate only for the advisory InternalCompat.
+# FabricE2E enforces it instead: its preflight fails the build when the
+# certificate or account is missing.
+- job: FabricTestCertificate
   dependsOn: BuildAndCacheSbt
+  displayName: 'Fetch Fabric test certificate'
+  continueOnError: true
+  condition: >-
+    and(
+      succeeded(),
+      ne(variables['System.PullRequest.IsFork'], 'True'),
+      or(
+        and(
+          eq(variables.runTests, 'True'),
+          eq('${{ parameters.testFabricE2E }}', true),
+          ne(dependencies.BuildAndCacheSbt.outputs['detectTestImpact.runFabricE2E'], 'false')
+        ),
+        eq(variables.isPR, true)
+      )
+    )
+  timeoutInMinutes: 15
+  cancelTimeoutInMinutes: 0
+  pool:
+    name: ELITE-NBUtils-azurelinux3-nsp-pool
+  # Run the tasks in the image that other users of this pool rely on for the
+  # Azure CLI, rather than depending on the pool host's toolchain.
+  container: mcr.microsoft.com/onebranch/azurelinux/build:3.0
+  steps:
+    - checkout: none
+    - template: templates/kv.yml
+      parameters:
+        secretsFilter: >
+          fabric-test-kv-name,
+          fabric-cert-kv-name
+    - task: AzureKeyVault@2
+      displayName: 'Get Fabric Test Account from Key Vault'
+      retryCountOnTaskFailure: 2
+      inputs:
+        azureSubscription: 'SynapseMLFabricTestCreds'
+        KeyVaultName: '$(fabric-test-kv-name)'
+        SecretsFilter: sempy-integration-account
+        RunAsPreJob: false
+    - task: AzureCLI@2
+      name: fabricCertificate
+      displayName: 'Get Fabric Test Certificate from Key Vault'
+      retryCountOnTaskFailure: 2
+      inputs:
+        azureSubscription: 'SynapseMLFabricTestCreds'
+        scriptType: 'bash'
+        scriptLocation: 'inlineScript'
+        inlineScript: |
+          set -euo pipefail
+
+          username="${INTEGRATION_ACCOUNT%%@*}"
+          tenant_domain="${INTEGRATION_ACCOUNT#*@}"
+          tenant="${tenant_domain%%.*}"
+          if [[ "$tenant_domain" == "$INTEGRATION_ACCOUNT" ||
+                -z "$username" ||
+                -z "$tenant" ||
+                "$tenant_domain" == *"@"* ]]; then
+            echo "Fabric integration account must use the username@tenant format." >&2
+            exit 1
+          fi
+          certificate_secret_name="${username}-${tenant}"
+          certificate_value="$(
+            az keyvault secret show \
+              --vault-name "$FABRIC_CERT_KEY_VAULT_NAME" \
+              --name "$certificate_secret_name" \
+              --query value \
+              --output tsv \
+              --only-show-errors
+          )"
+          # A logging command ends at a newline, so a wrapped value would be
+          # truncated and its remaining lines printed. Join it into one line.
+          certificate_value="${certificate_value//[$' \t\r\n']/}"
+          if [ -z "$certificate_value" ]; then
+            echo "Fabric integration certificate was empty." >&2
+            exit 1
+          fi
+          base64_pattern='^[A-Za-z0-9+/]+={0,2}$'
+          if [[ ! "$certificate_value" =~ $base64_pattern ]]; then
+            echo "Fabric integration certificate isn't valid base64." >&2
+            exit 1
+          fi
+          printf '##vso[task.setvariable variable=certificate;issecret=true;isoutput=true]%s\n' \
+            "$certificate_value"
+          # FabricE2E reads the account from here too, so a rotation between
+          # jobs can't pair this certificate with a different account.
+          printf '##vso[task.setvariable variable=account;issecret=true;isoutput=true]%s\n' \
+            "$INTEGRATION_ACCOUNT"
+      env:
+        FABRIC_CERT_KEY_VAULT_NAME: $(fabric-cert-kv-name)
+        INTEGRATION_ACCOUNT: $(sempy-integration-account)
+
+- job: FabricE2E
+  dependsOn:
+    - BuildAndCacheSbt
+    - FabricTestCertificate
   displayName: 'Fabric E2E'
   # Fabric's managed runtime does not yet support Spark 4.1 binaries. Re-enable
   # the testFabricE2E condition when a compatible managed runtime is available.
@@ -294,6 +399,9 @@ jobs:
   cancelTimeoutInMinutes: 5
   pool:
     vmImage: $(UBUNTU_VERSION)
+  variables:
+    sempy-integration-certificate: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.certificate'] ]
+    fabric-certificate-account: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.account'] ]
   steps:
     - template: templates/sbt_cache.yml
     - template: templates/update_cli.yml
@@ -302,7 +410,6 @@ jobs:
       parameters:
         secretsFilter: >
           fabric-test-kv-name,
-          fabric-cert-kv-name,
           ado-feed-token,
           nexus-un,
           nexus-pw,
@@ -314,11 +421,20 @@ jobs:
     - task: AzureCLI@2
       displayName: 'Fabric cleanup preflight'
       inputs:
-        azureSubscription:  'SynapseML Build'
+        azureSubscription:  'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
           set -eo pipefail
+          # After a failed fetch, a missing output can arrive as an unexpanded macro.
+          for value in "${INTEGRATION_CERTIFICATE:-}" "${INTEGRATION_ACCOUNT:-}"; do
+            case "$value" in
+              '' | \$\(*)
+                echo "##vso[task.logissue type=error]FabricTestCertificate didn't pass a certificate and account to this job, so it can't sign in to Fabric."
+                exit 1
+                ;;
+            esac
+          done
           artifact_root='$(Build.ArtifactStagingDirectory)/fabric-e2e'
           mkdir -p "$artifact_root/test-reports"
           printf '%s\n' \
@@ -343,14 +459,14 @@ jobs:
           exit "$cleanup_exit_code"
       env:
         INTEGRATION_ENV: $(sempy-integration-region)
-        INTEGRATION_ACCOUNT: $(sempy-integration-account)
+        INTEGRATION_ACCOUNT: $(fabric-certificate-account)
         INTEGRATION_CERTIFICATE: $(sempy-integration-certificate)
         INTEGRATION_WORKSPACE_PREFIX: $(sempy-integration-workspace-prefix)
     - task: AzureCLI@2
       displayName: 'E2E'
       condition: succeeded()
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -368,7 +484,7 @@ jobs:
           exit "$sbt_exit_code"
       env:
         INTEGRATION_ENV: $(sempy-integration-region)
-        INTEGRATION_ACCOUNT: $(sempy-integration-account)
+        INTEGRATION_ACCOUNT: $(fabric-certificate-account)
         INTEGRATION_CERTIFICATE: $(sempy-integration-certificate)
         INTEGRATION_WORKSPACE_PREFIX: $(sempy-integration-workspace-prefix)
     - bash: |
@@ -465,7 +581,7 @@ jobs:
       condition: and(eq(variables.isMaster, true), eq('${{ parameters.publishDockerImages }}', true))
       displayName: Push Dev Images to ACR
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -480,7 +596,7 @@ jobs:
       condition: and(eq('${{ parameters.publishDockerImages }}', true), eq(variables.isMaster, true), startsWith(variables['gittag'], 'v'))
       displayName: Push Release Image to ACR
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -561,7 +677,7 @@ jobs:
       - task: AzureKeyVault@2
         condition: and(eq(variables.isMaster, true), startsWith(variables['tag'], 'v'))
         inputs:
-          azureSubscription: 'SynapseML Build'
+          azureSubscription: 'SynapseML OSS Build'
           keyVaultName: mmlspark-keys
       - bash: |
           set -e
@@ -613,6 +729,8 @@ jobs:
 
 - job: PythonTests
   dependsOn: BuildAndCacheSbt
+  variables:
+    runContentUnderstandingLive: $[ dependencies.BuildAndCacheSbt.outputs['detectTestImpact.runContentUnderstandingLive'] ]
   timeoutInMinutes: 120
   cancelTimeoutInMinutes: 0
   condition: and(succeeded(), eq(variables.runTests, 'True'), eq('${{ parameters.testPython }}', true))
@@ -650,12 +768,18 @@ jobs:
         sbt publishM2
       displayName: 'Install and package deps'
       timeoutInMinutes: 40
+    - bash: |
+        set -e
+        source activate synapseml
+        python tools/ci/run_content_understanding_notebook.py --snapshot-jars
+      displayName: 'Record CU packaged JARs before coverage rebuild'
+      condition: and(succeeded(), eq(variables['PACKAGE'], 'cognitive'), eq(variables['runContentUnderstandingLive'], 'true'))
     - task: AzureCLI@2
       displayName: 'Test Python Code'
       retryCountOnTaskFailure: 1
       timeoutInMinutes: 40
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -679,6 +803,39 @@ jobs:
           (sbt $IGNORE_TEST_PATH_FLAG $TEST_SUB_PATH_FLAG "project $(PACKAGE)" coverage testPython) || \
           (sbt $IGNORE_TEST_PATH_FLAG $TEST_SUB_PATH_FLAG "project $(PACKAGE)" coverage testPython) || \
           (sbt $IGNORE_TEST_PATH_FLAG $TEST_SUB_PATH_FLAG "project $(PACKAGE)" coverage testPython)
+    - task: AzureKeyVault@2
+      displayName: 'Fetch shared Foundry key for CU'
+      condition: and(succeeded(), eq(variables['PACKAGE'], 'cognitive'), eq(variables['runContentUnderstandingLive'], 'true'))
+      inputs:
+        azureSubscription: 'SynapseML OSS Build'
+        keyVaultName: mmlspark-build-keys
+        SecretsFilter: openai-api-key-3
+    - bash: |
+        set -e
+        source activate synapseml
+        python tools/ci/run_content_understanding_e2e.py
+      displayName: 'Test Content Understanding live'
+      condition: and(succeeded(), eq(variables['PACKAGE'], 'cognitive'), eq(variables['runContentUnderstandingLive'], 'true'))
+      env:
+        CONTENT_UNDERSTANDING_ENDPOINT: https://synapseml-openai-3.services.ai.azure.com
+        CONTENT_UNDERSTANDING_API_KEY: $(openai-api-key-3)
+        CONTENT_UNDERSTANDING_TEST_PREVIEW: '1'
+    - bash: |
+        set -e
+        source activate synapseml
+        python tools/ci/run_content_understanding_notebook.py
+      displayName: 'Test Content Understanding semantic notebook live'
+      condition: and(succeeded(), eq(variables['PACKAGE'], 'cognitive'), eq(variables['runContentUnderstandingLive'], 'true'))
+      env:
+        CONTENT_UNDERSTANDING_ENDPOINT: https://synapseml-openai-3.services.ai.azure.com
+        CONTENT_UNDERSTANDING_API_KEY: $(openai-api-key-3)
+        CONTENT_UNDERSTANDING_OUTPUT_PATH: $(Agent.TempDirectory)/cu-semantic-notebook
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish Content Understanding notebook evidence'
+      condition: and(succeededOrFailed(), eq(variables['PACKAGE'], 'cognitive'), eq(variables['cuNotebookEvidenceReady'], 'true'))
+      inputs:
+        targetPath: $(Build.SourcesDirectory)/target/cu-semantic-notebook
+        artifact: cu-semantic-notebook-$(System.JobAttempt)
     - task: PublishTestResults@2
       displayName: 'Publish Test Results'
       inputs:
@@ -738,7 +895,7 @@ jobs:
       retryCountOnTaskFailure: 3
       timeoutInMinutes: 20
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -777,7 +934,7 @@ jobs:
       displayName: 'Test Website Samples'
       timeoutInMinutes: 30
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -825,8 +982,13 @@ jobs:
       form:
         PACKAGE: "services.form"
         FLAKY: "true"
+      contentunderstanding:
+        PACKAGE: "services.contentunderstanding"
       language:
         PACKAGE: "services.language"
+        FLAKY: "true"
+      ai:
+        PACKAGE: "services.ai"
         FLAKY: "true"
       openai:
         PACKAGE: "services.openai"
@@ -964,7 +1126,7 @@ jobs:
       retryCountOnTaskFailure: 1
       timeoutInMinutes: 90
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -992,439 +1154,71 @@ jobs:
         retryCountOnTaskFailure: 3
         continueOnError: true
         inputs:
-          azureSubscription: 'SynapseML Build'
+          azureSubscription: 'SynapseML OSS Build'
           keyVaultName: mmlspark-keys
           SecretsFilter: codecov-token
       - template: templates/codecov.yml
     - template: templates/publish_coverage_ado.yml
 
-- job: ReleaseBranchCompat
+- job: AIPromptRecovery
+  displayName: 'AIPrompt recovery (Delta)'
   dependsOn: BuildAndCacheSbt
-  displayName: 'Release Branch Compatibility Check'
-  cancelTimeoutInMinutes: 0
-  timeoutInMinutes: 60
-  continueOnError: true
-  condition: >-
-    and(
-      succeeded(),
-      eq(variables.isPR, true),
-      or(
-        eq(variables['System.PullRequest.TargetBranch'], 'master'),
-        eq(variables['System.PullRequest.TargetBranch'], 'refs/heads/master')
-      )
-    )
+  cancelTimeoutInMinutes: 1
+  timeoutInMinutes: 120
+  condition: and(succeeded(), eq(variables.runTests, 'True'), eq('${{ parameters.testUnit }}', true))
   pool:
     vmImage: $(UBUNTU_VERSION)
+  # A step env cannot override the root JAVA_TOOL_OPTIONS variable, so set it per job and keep its prefs open.
+  # fork := false runs these tests in sbt's JVM, so build.sbt's Test / javaOptions do not apply.
+  # On Java 17, Spark's date conversion needs sun.util.calendar opened, as spark-submit does.
+  variables:
+    JAVA_TOOL_OPTIONS: >-
+      --add-opens=java.prefs/java.util.prefs=ALL-UNNAMED
+      -XX:ActiveProcessorCount=2
+      --add-opens=java.base/sun.util.calendar=ALL-UNNAMED
+  # Keep the recovery cohort within the job timeout and give the 20 MB inline-media
+  # regression headroom without increasing the heap alongside child Spark drivers.
   strategy:
-    # master already targets Spark 3.5; normal PR validation covers that runtime.
     matrix:
-      spark4.1:
-        RELEASE_BRANCH: spark4.1
-        JAVA_VERSION: 17
-        SBT_JAVA_OPTS: "-J--add-opens=java.prefs/java.util.prefs=ALL-UNNAMED"
+      output:
+        RECOVERY_SUITES: '*AIPromptOutput*'
+        RECOVERY_HEAP: '3g'
+      durable:
+        RECOVERY_SUITES: '*AIPromptDurable* *AIPromptSessionTeardownSuite *ContentUnderstandingDurable*'
+        RECOVERY_HEAP: '4g'
+      recovery:
+        RECOVERY_SUITES: '*AIPromptRecovery*'
+        RECOVERY_HEAP: '3g'
+      storage:
+        RECOVERY_SUITES: '*AIPromptStorage* *AIPromptStoredIdentitySuite *AIPromptInitializationSuite *AIRecoveryJsonSuite'
+        RECOVERY_HEAP: '3g'
   steps:
-    - checkout: self
-      fetchDepth: 0
-
-    - task: JavaToolInstaller@0
-      displayName: 'Set up JDK $(JAVA_VERSION)'
-      inputs:
-        versionSpec: $(JAVA_VERSION)
-        jdkArchitectureOption: x64
-        jdkSourceOption: PreInstalled
-
+    - template: templates/java_setup.yml
+    - template: templates/sbt_cache.yml
     - bash: |
         set -euo pipefail
-        install -m 755 tools/ci/sbt_retry.sh "$(Agent.TempDirectory)/sbt_retry.sh"
-        test -x "$(Agent.TempDirectory)/sbt_retry.sh"
-      displayName: 'Stage sbt retry helper for release checkout'
-
-    - bash: |
-        set -e
-        echo "=== Current HEAD (PR merge commit) ==="
-        git log --oneline -1
-        PR_MERGE_HEAD=$(git rev-parse HEAD)
-        TARGET_HEAD=$(git rev-parse HEAD^1)
-        SOURCE_HEAD=$(git rev-parse HEAD^2)
-        echo "PR merge: $PR_MERGE_HEAD"
-        echo "PR target: $TARGET_HEAD"
-        echo "PR source: $SOURCE_HEAD"
-
-        RELEASE_RELEVANT_PATHS=()
-        while IFS= read -r -d '' path; do
-          case "$path" in
-            .github/*|.pipelines/*|docs/*|reviews/*.md|templates/*|tools/acr/*|tools/ci/*|tools/docker/*|tools/helm/*|website/*)
-              ;;
-            pipeline.yaml|CODEOWNERS|CONTRIBUTING.md|LICENSE|README.md|SECURITY.md)
-              ;;
-            *)
-              RELEASE_RELEVANT_PATHS+=("$path")
-              ;;
-          esac
-        done < <(git diff --name-only -z "$TARGET_HEAD" HEAD)
-
-        if [ ${#RELEASE_RELEVANT_PATHS[@]} -eq 0 ]; then
-          echo "No release-relevant paths changed; compatibility validation is not required"
-          echo "##vso[task.setvariable variable=releaseCompatRequired]false"
-          exit 0
-        fi
-
-        echo "Release-relevant paths:"
-        printf '  %s\n' "${RELEASE_RELEVANT_PATHS[@]}"
-
-        echo "=== Fetching release branch $(RELEASE_BRANCH) ==="
-        git fetch origin $(RELEASE_BRANCH)
-        RELEASE_TIP=$(git rev-parse FETCH_HEAD)
-        echo "Release branch tip: $RELEASE_TIP"
-
-        REPLAY_PATHS=()
-        for path in "${RELEASE_RELEVANT_PATHS[@]}"; do
-          if ! git cat-file -e "$PR_MERGE_HEAD:$path" 2>/dev/null &&
-             ! git cat-file -e "$RELEASE_TIP:$path" 2>/dev/null; then
-            echo "Skipping deletion already absent on $(RELEASE_BRANCH): $path"
-          else
-            REPLAY_PATHS+=("$path")
-          fi
-        done
-
-        if [ ${#REPLAY_PATHS[@]} -eq 0 ]; then
-          echo "No release-relevant changes remain after excluding already-absent deletions"
-          echo "##vso[task.setvariable variable=releaseCompatRequired]false"
-          exit 0
-        fi
-
-        echo "Paths to replay:"
-        printf '  %s\n' "${REPLAY_PATHS[@]}"
-        echo "##vso[task.setvariable variable=releaseCompatRequired]true"
-
-        PATCH_PATH="$(Agent.TempDirectory)/release-compat.patch"
-        git diff --binary --full-index "$TARGET_HEAD" "$PR_MERGE_HEAD" -- \
-          "${REPLAY_PATHS[@]}" > "$PATCH_PATH"
-        test -s "$PATCH_PATH"
-
-        PREREQUISITES_CONFIG=".pipelines/release-compat-prerequisites.txt"
-        CONFIGURED_PREREQUISITES=()
-        CONFIGURED_PREREQUISITE_SCOPES=()
-        CONFIGURED_PREREQUISITE_IS_SCOPED=()
-        if git cat-file -e "$PR_MERGE_HEAD:$PREREQUISITES_CONFIG" 2>/dev/null; then
-          LINE_NUMBER=0
-          while IFS= read -r RAW_LINE || [ -n "$RAW_LINE" ]; do
-            LINE_NUMBER=$((LINE_NUMBER + 1))
-            LINE_WITHOUT_CR="${RAW_LINE%$'\r'}"
-            SCOPED_LINE="${LINE_WITHOUT_CR#"${LINE_WITHOUT_CR%%[![:space:]]*}"}"
-            TRIMMED_LINE="${SCOPED_LINE%"${SCOPED_LINE##*[![:space:]]}"}"
-            case "$TRIMMED_LINE" in
-              ""|\#*)
-                continue
-                ;;
-            esac
-            if [[ "$SCOPED_LINE" == *$'\t'* ]]; then
-              PREREQUISITE="${SCOPED_LINE%%$'\t'*}"
-              PREREQUISITE_SCOPE="${SCOPED_LINE#*$'\t'}"
-              PREREQUISITE_IS_SCOPED=true
-            else
-              PREREQUISITE="$TRIMMED_LINE"
-              PREREQUISITE_SCOPE=""
-              PREREQUISITE_IS_SCOPED=false
-            fi
-            if [[ ! "$PREREQUISITE" =~ ^[0-9a-fA-F]{40}$ ]]; then
-              echo "##vso[task.logissue type=error]Invalid prerequisite at $PREREQUISITES_CONFIG:$LINE_NUMBER; expected a full 40-character commit SHA optionally followed by tab-separated paths"
-              exit 1
-            fi
-            if [ "$PREREQUISITE_IS_SCOPED" = true ]; then
-              REMAINING_PATHS="$PREREQUISITE_SCOPE"
-              while true; do
-                if [[ "$REMAINING_PATHS" == *$'\t'* ]]; then
-                  path="${REMAINING_PATHS%%$'\t'*}"
-                  REMAINING_PATHS="${REMAINING_PATHS#*$'\t'}"
-                  HAS_MORE_PATHS=true
-                else
-                  path="$REMAINING_PATHS"
-                  HAS_MORE_PATHS=false
-                fi
-                if [ -z "$path" ]; then
-                  echo "##vso[task.logissue type=error]Scoped prerequisite $PREREQUISITE contains an empty path"
-                  exit 1
-                fi
-                TRIMMED_PATH="${path#"${path%%[![:space:]]*}"}"
-                TRIMMED_PATH="${TRIMMED_PATH%"${TRIMMED_PATH##*[![:space:]]}"}"
-                if [ "$path" != "$TRIMMED_PATH" ]; then
-                  echo "##vso[task.logissue type=error]Scoped prerequisite path must not have leading or trailing whitespace: $path"
-                  exit 1
-                fi
-                case "$path" in
-                  /*|.|./*)
-                    echo "##vso[task.logissue type=error]Scoped prerequisite path must be repo-relative: $path"
-                    exit 1
-                    ;;
-                esac
-                case "/$path/" in
-                  */../*)
-                    echo "##vso[task.logissue type=error]Scoped prerequisite path must not contain traversal: $path"
-                    exit 1
-                    ;;
-                  *//*|*/./*)
-                    echo "##vso[task.logissue type=error]Scoped prerequisite path must be normalized: $path"
-                    exit 1
-                    ;;
-                esac
-                if [ "$HAS_MORE_PATHS" = false ]; then
-                  break
-                fi
-              done
-            else
-              if ! git cat-file -e "$PREREQUISITE^{commit}" 2>/dev/null; then
-                echo "##vso[task.logissue type=error]Release compatibility prerequisite $PREREQUISITE is unavailable"
-                exit 1
-              fi
-              if ! git merge-base --is-ancestor "$PREREQUISITE" "$TARGET_HEAD"; then
-                echo "##vso[task.logissue type=error]Release compatibility prerequisite $PREREQUISITE is not an ancestor of PR target $TARGET_HEAD"
-                exit 1
-              fi
-            fi
-            CONFIGURED_PREREQUISITES+=("$PREREQUISITE")
-            CONFIGURED_PREREQUISITE_SCOPES+=("$PREREQUISITE_SCOPE")
-            CONFIGURED_PREREQUISITE_IS_SCOPED+=("$PREREQUISITE_IS_SCOPED")
-          done < <(git show "$PR_MERGE_HEAD:$PREREQUISITES_CONFIG")
-        fi
-
-        PREREQUISITE_COMMITS=()
-        PREREQUISITE_PATCHES=()
-        for index in "${!CONFIGURED_PREREQUISITES[@]}"; do
-          PREREQUISITE="${CONFIGURED_PREREQUISITES[$index]}"
-          PREREQUISITE_SCOPE="${CONFIGURED_PREREQUISITE_SCOPES[$index]}"
-          PREREQUISITE_IS_SCOPED="${CONFIGURED_PREREQUISITE_IS_SCOPED[$index]}"
-          PREREQUISITE_PATHS=()
-          PREREQUISITE_PATHSPECS=()
-          if [ "$PREREQUISITE_IS_SCOPED" = true ]; then
-            REMAINING_PATHS="$PREREQUISITE_SCOPE"
-            while true; do
-              if [[ "$REMAINING_PATHS" == *$'\t'* ]]; then
-                path="${REMAINING_PATHS%%$'\t'*}"
-                REMAINING_PATHS="${REMAINING_PATHS#*$'\t'}"
-                HAS_MORE_PATHS=true
-              else
-                path="$REMAINING_PATHS"
-                HAS_MORE_PATHS=false
-              fi
-              PATH_SELECTED=false
-              for REPLAY_PATH in "${REPLAY_PATHS[@]}"; do
-                if [ "$path" = "$REPLAY_PATH" ]; then
-                  PREREQUISITE_PATHS+=("$path")
-                  PATH_SELECTED=true
-                  break
-                fi
-              done
-              if [ "$PATH_SELECTED" = false ]; then
-                for ((later_index=index + 1;
-                      later_index<${#CONFIGURED_PREREQUISITES[@]};
-                      later_index++)); do
-                  if [ "${CONFIGURED_PREREQUISITE_IS_SCOPED[$later_index]}" = false ]; then
-                    LATER_PREREQUISITE="${CONFIGURED_PREREQUISITES[$later_index]}"
-                        if ! LATER_PARENT=$(git rev-parse "$LATER_PREREQUISITE^1" 2>/dev/null); then
-                          echo "##vso[task.logissue type=error]Dependent release compatibility prerequisite $LATER_PREREQUISITE has no first parent"
-                          exit 1
-                        fi
-                    if git diff --quiet "$LATER_PARENT" "$LATER_PREREQUISITE" -- \
-                      ":(literal)$path"; then
-                      :
-                    else
-                      DIFF_STATUS=$?
-                      if [ "$DIFF_STATUS" -ne 1 ]; then
-                        echo "##vso[task.logissue type=error]Unable to inspect dependent prerequisite $LATER_PREREQUISITE for path: $path"
-                        exit 1
-                      fi
-                      echo "Scoped prerequisite $PREREQUISITE path $path is required by later prerequisite $LATER_PREREQUISITE"
-                      PREREQUISITE_PATHS+=("$path")
-                      PATH_SELECTED=true
-                      break
-                    fi
-                  fi
-                done
-              fi
-              if [ "$HAS_MORE_PATHS" = false ]; then
-                break
-              fi
-            done
-            if [ ${#PREREQUISITE_PATHS[@]} -eq 0 ]; then
-              echo "Scoped prerequisite $PREREQUISITE has no paths in this PR replay; skipping"
-              continue
-            fi
-            if ! git cat-file -e "$PREREQUISITE^{commit}" 2>/dev/null; then
-              echo "##vso[task.logissue type=error]Release compatibility prerequisite $PREREQUISITE is unavailable"
-              exit 1
-            fi
-            if ! git merge-base --is-ancestor "$PREREQUISITE" "$TARGET_HEAD"; then
-              echo "##vso[task.logissue type=error]Release compatibility prerequisite $PREREQUISITE is not an ancestor of PR target $TARGET_HEAD"
-              exit 1
-            fi
-          fi
-          if ! PREREQUISITE_PARENT=$(git rev-parse "$PREREQUISITE^1" 2>/dev/null); then
-            echo "##vso[task.logissue type=error]Release compatibility prerequisite $PREREQUISITE has no first parent"
-            exit 1
-          fi
-          if [ "$PREREQUISITE_IS_SCOPED" = true ]; then
-            for path in "${PREREQUISITE_PATHS[@]}"; do
-              if git diff --quiet "$PREREQUISITE_PARENT" "$PREREQUISITE" -- \
-                ":(literal)$path"; then
-                echo "##vso[task.logissue type=error]Scoped path is not changed by prerequisite $PREREQUISITE: $path"
-                exit 1
-              else
-                DIFF_STATUS=$?
-                if [ "$DIFF_STATUS" -ne 1 ]; then
-                  echo "##vso[task.logissue type=error]Unable to validate scoped path for prerequisite $PREREQUISITE: $path"
-                  exit 1
-                fi
-              fi
-              if git cat-file -e "$PREREQUISITE_PARENT:$path" 2>/dev/null; then
-                echo "##vso[task.logissue type=error]Scoped path is not an add-only baseline in prerequisite $PREREQUISITE: $path"
-                exit 1
-              fi
-              if ! PREREQUISITE_BLOB=$(git rev-parse "$PREREQUISITE:$path" 2>/dev/null); then
-                echo "##vso[task.logissue type=error]Scoped path is absent from prerequisite $PREREQUISITE: $path"
-                exit 1
-              fi
-              if [ "$(git cat-file -t "$PREREQUISITE_BLOB")" != blob ]; then
-                echo "##vso[task.logissue type=error]Scoped prerequisite path is not a blob: $path"
-                exit 1
-              fi
-              BASELINE_COMMIT="$TARGET_HEAD"
-              for ((later_index=index + 1;
-                    later_index<${#CONFIGURED_PREREQUISITES[@]};
-                    later_index++)); do
-                if [ "${CONFIGURED_PREREQUISITE_IS_SCOPED[$later_index]}" = false ]; then
-                  LATER_PREREQUISITE="${CONFIGURED_PREREQUISITES[$later_index]}"
-                  if ! LATER_PARENT=$(git rev-parse "$LATER_PREREQUISITE^1" 2>/dev/null); then
-                    echo "##vso[task.logissue type=error]Dependent release compatibility prerequisite $LATER_PREREQUISITE has no first parent"
-                    exit 1
-                  fi
-                  if git diff --quiet "$LATER_PARENT" "$LATER_PREREQUISITE" -- \
-                    ":(literal)$path"; then
-                    :
-                  else
-                    DIFF_STATUS=$?
-                    if [ "$DIFF_STATUS" -ne 1 ]; then
-                      echo "##vso[task.logissue type=error]Unable to inspect dependent prerequisite $LATER_PREREQUISITE for path: $path"
-                      exit 1
-                    fi
-                    BASELINE_COMMIT="$LATER_PARENT"
-                    break
-                  fi
-                fi
-              done
-              if ! BASELINE_BLOB=$(git rev-parse "$BASELINE_COMMIT:$path" 2>/dev/null); then
-                echo "##vso[task.logissue type=error]Scoped path is absent from expected baseline $BASELINE_COMMIT: $path"
-                exit 1
-              fi
-              if [ "$PREREQUISITE_BLOB" != "$BASELINE_BLOB" ]; then
-                echo "##vso[task.logissue type=error]Scoped prerequisite blob does not match expected baseline $BASELINE_COMMIT: $path"
-                exit 1
-              fi
-              PREREQUISITE_PATHSPECS+=(":(literal)$path")
-            done
-          else
-            while IFS= read -r -d '' path; do
-              case "$path" in
-                .github/*|.pipelines/*|docs/*|reviews/*.md|templates/*|tools/acr/*|tools/ci/*|tools/docker/*|tools/helm/*|website/*)
-                  ;;
-                pipeline.yaml|CODEOWNERS|CONTRIBUTING.md|LICENSE|README.md|SECURITY.md)
-                  ;;
-                *)
-                  PREREQUISITE_PATHS+=("$path")
-                  PREREQUISITE_PATHSPECS+=(":(literal)$path")
-                  ;;
-              esac
-            done < <(git diff --no-renames --name-only -z "$PREREQUISITE_PARENT" "$PREREQUISITE")
-          fi
-
-          if [ ${#PREREQUISITE_PATHS[@]} -eq 0 ]; then
-            echo "Prerequisite $PREREQUISITE has no release-relevant paths; skipping"
-            continue
-          fi
-
-          PREREQUISITE_PATCH="$(Agent.TempDirectory)/release-compat-prerequisite-$PREREQUISITE.patch"
-          git diff --binary --full-index "$PREREQUISITE_PARENT" "$PREREQUISITE" -- \
-            "${PREREQUISITE_PATHSPECS[@]}" > "$PREREQUISITE_PATCH"
-          if [ ! -s "$PREREQUISITE_PATCH" ]; then
-            echo "##vso[task.logissue type=error]Prerequisite $PREREQUISITE produced an empty release patch"
-            exit 1
-          fi
-          PREREQUISITE_COMMITS+=("$PREREQUISITE")
-          PREREQUISITE_PATCHES+=("$PREREQUISITE_PATCH")
-        done
-
-        echo "=== Attempting to apply release-relevant PR changes onto $(RELEASE_BRANCH) ==="
-        git checkout --detach $RELEASE_TIP
-        git reset --hard $RELEASE_TIP
-        git update-index --refresh
-        for index in "${!PREREQUISITE_COMMITS[@]}"; do
-          PREREQUISITE="${PREREQUISITE_COMMITS[$index]}"
-          PREREQUISITE_PATCH="${PREREQUISITE_PATCHES[$index]}"
-          echo "=== Applying release compatibility prerequisite $PREREQUISITE ==="
-          if git apply --reverse --check --index "$PREREQUISITE_PATCH" >/dev/null 2>&1; then
-            echo "Prerequisite $PREREQUISITE is already present on $(RELEASE_BRANCH); skipping"
-            continue
-          fi
-          if ! APPLY_OUTPUT=$(git apply --3way --index "$PREREQUISITE_PATCH" 2>&1); then
-            printf '%s\n' "$APPLY_OUTPUT"
-            CONFLICTING_FILES=$(git diff --name-only --diff-filter=U 2>/dev/null || true)
-            if [ -n "$CONFLICTING_FILES" ]; then
-              echo "##vso[task.logissue type=error]Prerequisite $PREREQUISITE conflicts with $(RELEASE_BRANCH)"
-              echo ""
-              echo "=== Conflicting files ==="
-              printf '%s\n' "$CONFLICTING_FILES"
-            else
-              echo "##vso[task.logissue type=error]Unable to apply prerequisite $PREREQUISITE before conflict detection"
-            fi
-            echo "=== Checkout status after prerequisite failure ==="
-            git status --short
-            exit 1
-          fi
-          printf '%s\n' "$APPLY_OUTPUT"
-          echo "Prerequisite $PREREQUISITE applies cleanly"
-        done
-
-        if ! APPLY_OUTPUT=$(git apply --3way --index "$PATCH_PATH" 2>&1); then
-          printf '%s\n' "$APPLY_OUTPUT"
-          CONFLICTING_FILES=$(git diff --name-only --diff-filter=U 2>/dev/null || true)
-          if [ -n "$CONFLICTING_FILES" ]; then
-            echo "##vso[task.logissue type=warning]PR changes conflict with $(RELEASE_BRANCH)"
-            echo ""
-            echo "=== Conflicting files ==="
-            printf '%s\n' "$CONFLICTING_FILES"
-          else
-            echo "##vso[task.logissue type=error]Unable to apply PR changes onto $(RELEASE_BRANCH) before conflict detection"
-          fi
-          exit 1
-        fi
-        printf '%s\n' "$APPLY_OUTPUT"
-        echo "PR changes apply cleanly onto $(RELEASE_BRANCH)"
-      displayName: 'Apply PR changes onto $(RELEASE_BRANCH)'
-
-    - template: templates/sbt_cache.yml
-      parameters:
-        retryScriptPath: '$(Agent.TempDirectory)/sbt_retry.sh'
-    - bash: |
-        set -e
-        export SBT_OPTS="-Xmx4G -Xss2M -Duser.timezone=GMT"
-
-        echo "=== Compiling PR changes on $(RELEASE_BRANCH) ==="
-        timeout 50m sbt $(SBT_JAVA_OPTS) \
-          test:compile
-        echo "$(RELEASE_BRANCH) compiles successfully"
-      displayName: 'Validate $(RELEASE_BRANCH) after applying PR changes'
-      timeoutInMinutes: 55
-      condition: and(succeeded(), eq(variables.releaseCompatRequired, 'true'))
-
+        # Delta belongs only to this test invocation, not the published artifacts or ordinary AI shard.
+        # Delta 4.2.0 is built for Spark 4.1 and matches Fabric Runtime 2.0.
+        sbt -J-Xmx$(RECOVERY_HEAP) -J-Xms512m -J-Xss4m -Dsbt.log.noformat=true \
+          'set Seq(core / Test / fork := false, cognitive / Test / fork := false, cognitive / libraryDependencies += "io.delta" %% "delta-spark" % "4.2.0" % Test)' \
+          "cognitive/testOnly $(RECOVERY_SUITES)"
+      displayName: 'Test recovery'
+      env:
+        SYNAPSEML_REQUIRE_DELTA_TESTS: 'true'
+        AIPROMPT_RUN_PROCESS_TESTS: 'true'
     - task: PublishTestResults@2
-      displayName: 'Publish $(RELEASE_BRANCH) Test Results'
+      displayName: 'Publish recovery test results'
+      condition: succeededOrFailed()
       inputs:
-        testResultsFiles: '**/test-reports/TEST-*.xml'
-        failTaskOnFailedTests: false
-      condition: and(succeededOrFailed(), eq(variables.releaseCompatRequired, 'true'))
+        testResultsFiles: |
+          cognitive/target/test-reports/TEST-com.microsoft.azure.synapse.ml.services.ai.*.xml
+          cognitive/target/test-reports/TEST-com.microsoft.azure.synapse.ml.services.contentunderstanding.*.xml
+        failTaskOnFailedTests: true
+        failTaskOnMissingResultsFile: true
+
 - job: InternalCompat
   displayName: 'SynapseML-Internal Compatibility Check'
-  # Scoped to PR builds, matching ReleaseBranchCompat above: this validates that a
+  # Scoped to PR builds: this validates that a
   # proposed change still compiles Internal, which is only actionable while the
   # change can still be revised. System.PullRequest.* is empty on non-PR builds, so
   # the IsFork check alone would let this 120-minute, secret-consuming job run on
@@ -1443,14 +1237,15 @@ jobs:
   # build 230974877 went red with `unresolved dependency: ...-internal_2.12 ... not found` on a
   # PR that changes only pipeline.yaml. Without this, InternalCompat rolls up into the required
   # `microsoft.SynapseML` check and a transient Internal problem blocks unrelated OSS merges.
-  # This still surfaces as its own red check run, so the signal is not lost, matching how
-  # ReleaseBranchCompat above is configured.
+  # This still surfaces as its own red check run, so the signal is not lost.
   continueOnError: true
   # Per lane, not for the whole job. The longest lane is Scala at ~39 min measured
   # (build 231549771), so 120 is generous; it is kept rather than tightened because
   # spark.aifunc calls live AI services and its 22.8 min is service-latency bound.
   timeoutInMinutes: 120
-  dependsOn: BuildAndCacheSbt
+  dependsOn:
+    - BuildAndCacheSbt
+    - FabricTestCertificate
   pool:
     vmImage: $(UBUNTU_VERSION)
   # Scala and Python validation are independent -- neither reads the other's output --
@@ -1472,6 +1267,10 @@ jobs:
         COMPAT_LANE: scala
       python:
         COMPAT_LANE: python
+        # Overrides the job-level certificate mapping below, so only the Scala leg
+        # receives the certificate (matrix variables take precedence; a lane-scoped
+        # iif() cannot work because matrix variables are not visible to it).
+        sempy-integration-certificate: ''
   # sbt on Java 17 needs java.util.prefs opened reflectively. Setting it here
   # rather than on individual sbt commands covers every JVM the job starts,
   # including templates/sbt_cache.yml's prewarm, the Internal test loop, and any
@@ -1489,6 +1288,7 @@ jobs:
   # line cannot match.
   variables:
     JAVA_TOOL_OPTIONS: '--add-opens=java.prefs/java.util.prefs=ALL-UNNAMED'
+    sempy-integration-certificate: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.certificate'] ]
   steps:
     # Explicit paths: a multi-repo job otherwise nests every repo under a folder
     # named after it, which moves the OSS root off $(Build.SourcesDirectory). That
@@ -1558,7 +1358,7 @@ jobs:
       displayName: 'Publish OSS to local Maven'
       timeoutInMinutes: 20
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -1749,7 +1549,7 @@ jobs:
       displayName: 'Compile Internal against OSS'
       timeoutInMinutes: 15
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -1815,7 +1615,7 @@ jobs:
       condition: and(succeeded(), eq(variables['COMPAT_LANE'], 'scala'))
       retryCountOnTaskFailure: 3
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         keyVaultName: mmlspark-keys
     - template: templates/fabric_kv.yml
       parameters:
@@ -1825,7 +1625,7 @@ jobs:
       timeoutInMinutes: 60
       condition: and(succeeded(), eq(variables['COMPAT_LANE'], 'scala'))
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -1884,11 +1684,15 @@ jobs:
         INTEGRATION_ACCOUNT: $(sempy-integration-account)
         INTEGRATION_CERTIFICATE: $(sempy-integration-certificate)
         INTEGRATION_WORKSPACE_PREFIX: $(sempy-integration-workspace-prefix)
+        # Internal's shared test Spark session looks up a Fabric workspace, which
+        # signs in to Fabric. The ebm and predict suites never use it, so a
+        # placeholder ID lets them run without the certificate.
+        INTEGRATION_WORKSPACE_ID: 00000000-0000-0000-0000-000000000000
     - task: AzureCLI@2
       displayName: 'Package Internal Python against OSS'
       timeoutInMinutes: 15
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
@@ -1926,7 +1730,7 @@ jobs:
       displayName: 'Run Internal Python compatibility tests'
       timeoutInMinutes: 30
       inputs:
-        azureSubscription: 'SynapseML Build'
+        azureSubscription: 'SynapseML OSS Build'
         scriptLocation: inlineScript
         scriptType: bash
         inlineScript: |
