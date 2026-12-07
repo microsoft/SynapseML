@@ -486,9 +486,11 @@ names the partition to investigate. Look for the **first** failed attempt of tha
 logs — that attempt holds the real cause.
 
 In barrier execution mode the driver keeps that endpoint open for every stage attempt until training ends,
-so a retry doesn't explain a refused connection. Either executors can't reach the driver on that port, or an
-earlier error stopped the driver's topology exchange. The reported error names barrier execution mode in that
-case. Look in the driver log for the LightGBM network error logged before it.
+so a retry doesn't explain a refused connection. Either an error stopped the driver's topology exchange, or
+executors can't reach the driver on that port. The reported error names barrier execution mode in that case.
+If the driver log has an earlier error that starts with "LightGBM driver stopped serving its network topology
+endpoint because of an error", the exception logged with it is the cause. Otherwise, check that executors can
+connect to the driver host and port named in the error.
 
 #### Random-forest sampling configuration
 

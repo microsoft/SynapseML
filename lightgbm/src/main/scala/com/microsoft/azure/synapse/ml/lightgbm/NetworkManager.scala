@@ -500,6 +500,15 @@ case class NetworkManager(numTasks: Int,
     try {
       log.info(s"driver waiting for connections on host: $host and port: $port")
       if (useBarrierExecutionMode) serveTopologyRoundsUntilShutdown() else serveTopologyRound()
+    } catch {
+      // Until training ends, tasks would only see "connection refused". A missing-tasks timeout is already
+      // logged, and a socket closed by a requested shutdown is not an error.
+      case failure: LightGBMMissingTasksException => throw failure
+      case failure: SocketException if shutdownRequested => throw failure
+      case NonFatal(failure) =>
+        log.error(s"${DriverUnreachableFailure.TopologyExchangeStoppedMessage} ($host:$port). Tasks that " +
+          "connect to it after this fail with \"connection refused\".", failure)
+        throw failure
     } finally {
       // Always release the sockets, including when the topology exchange fails or times out.
       closeConnections()

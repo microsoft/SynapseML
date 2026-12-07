@@ -8,6 +8,10 @@ import org.slf4j.Logger
 import java.net.ConnectException
 
 private[lightgbm] object DriverUnreachableFailure {
+  /** Start of the driver log entry written when an error ends the topology exchange. */
+  val TopologyExchangeStoppedMessage =
+    "LightGBM driver stopped serving its network topology endpoint because of an error"
+
   /** Explain why a task could not reach the driver's network topology endpoint.
     *
     * Without barrier execution mode, the driver serves the topology exchange exactly once per training
@@ -30,9 +34,10 @@ private[lightgbm] object DriverUnreachableFailure {
     val message = if (networkParams.barrierExecutionMode) {
       s"LightGBM task ($identity) could not reach the driver network topology endpoint " +
         s"$endpoint in barrier execution mode. The driver keeps that endpoint open for every barrier stage " +
-        "attempt until training ends, so either executors cannot open connections to the driver on that " +
-        "port, or an earlier error stopped the driver's topology exchange. Check the driver log for a " +
-        "LightGBM network error logged before this one."
+        "attempt until training ends, so either an error stopped the driver's topology exchange, or " +
+        "executors cannot open connections to the driver on that port. If the driver log has an earlier " +
+        "error that starts with \"" + TopologyExchangeStoppedMessage + "\", that error is the " +
+        s"cause. Otherwise check that executors can reach $endpoint."
     } else if (attemptNumber > 0) {
       s"LightGBM task ($identity) could not reach the driver network topology endpoint " +
         s"$endpoint on retry attempt $attemptNumber. The driver serves the topology exchange once per training " +
