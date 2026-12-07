@@ -486,7 +486,6 @@ def test_spark41_ci_uses_supported_runtime():
     assert 'addSbtPlugin("org.scoverage" % "sbt-scoverage" % "2.4.0")' in (
         PLUGINS_SBT.read_text()
     )
-    assert jobs["FabricE2E"]["condition"] is False
 
     python_steps = jobs["PythonTests"]["steps"]
     python_test = next(
@@ -552,12 +551,16 @@ def test_github_pr_validation_supports_spark41():
     assert "--add-opens=java.prefs/java.util.prefs=ALL-UNNAMED" in workflow
 
 
-def test_fabric_e2e_keeps_key_vault_authentication_while_disabled():
+def test_fabric_e2e_keeps_key_vault_authentication_and_blocks_forks():
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
     fabric_e2e = jobs["FabricE2E"]
 
-    assert fabric_e2e["condition"] is False
+    condition = fabric_e2e["condition"]
+    assert "succeeded()" in condition
+    assert "variables.runTests" in condition
+    assert "parameters.testFabricE2E" in condition
+    assert "System.PullRequest.IsFork" in condition
 
     template_steps = {
         step["template"]: step
@@ -715,12 +718,11 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
     }
     assert "fabric-certificate-account" not in jobs["InternalCompat"]["variables"]
 
-    # Fabric E2E stays disabled on this Spark port (see
-    # test_spark41_ci_uses_supported_runtime). Without continueOnError,
-    # re-enabling it keeps its failures blocking.
+    # Fabric E2E still runs after a fetch that only warned (succeeded() accepts
+    # SucceededWithIssues), and its failures fail the build.
     fabric_e2e = jobs["FabricE2E"]
     assert "continueOnError" not in fabric_e2e
-    assert fabric_e2e["condition"] is False
+    assert re.sub(r"\s+", "", fabric_e2e["condition"]).startswith("and(succeeded(),")
     # InternalCompat stays advisory.
     assert jobs["InternalCompat"]["continueOnError"] is True
     # Matrix variables override job variables, so only the Scala leg receives it.
@@ -1389,11 +1391,8 @@ def test_every_sbt_running_job_waits_for_the_prewarm_cache():
         if isinstance(depends_on, str):
             depends_on = [depends_on]
         condition = job.get("condition")
-        # A disabled job never runs, so it needs no success gate.
         conditions = (
-            []
-            if condition is False
-            else [condition]
+            [condition]
             if condition is not None
             else [
                 branch["condition"]

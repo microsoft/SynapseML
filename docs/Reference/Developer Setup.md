@@ -73,11 +73,15 @@ repository-owned test items only when both their creation and last-update times
 are strictly older than 24 hours, measured in UTC. It uses the existing Fabric
 integration account and workspace environment variables.
 
-Fabric E2E is disabled on this branch. Enabling it requires a separate runtime
-and capacity review. When enabled, CI runs a named `Fabric cleanup preflight`
-task after authentication and build setup, then runs E2E only if that task
-succeeds. Cleanup results and phase metadata are retained even if E2E is skipped
-or fails.
+CI runs a named `Fabric cleanup preflight` task after authentication and build
+setup, then runs E2E only if that task succeeds. Cleanup results and phase
+metadata are retained even if E2E is skipped or fails.
+
+The Spark 4.1 build uses its own workspace,
+`{prefix} {username} spark4.0-scala2.13`. If it doesn't exist, the first run
+that isn't a cleanup preview creates it on the test account's first active
+Fabric capacity. An existing workspace is never deleted or moved to another
+capacity. If it has no capacity, the run fails and says so.
 
 Each smoke and notebook suite performs its own cached preflight before creating
 its first Fabric resource, both in CI and when run directly. CI therefore runs

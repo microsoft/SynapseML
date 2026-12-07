@@ -6,8 +6,6 @@ package com.microsoft.azure.synapse.ml.fabric
 // scalastyle:off field.name
 
 import com.microsoft.azure.synapse.ml.build.BuildInfo
-import spray.json._
-import DefaultJsonProtocol._
 
 /**
  * Constants for Fabric testing configuration.
@@ -22,8 +20,8 @@ import DefaultJsonProtocol._
  *   Scala 2.13 → workspace "{prefix} {username} spark4.0-scala2.13"
  *   Scala 2.12 → workspace "{prefix} {username} spark3.5"
  *
- * Workspaces must be pre-provisioned with a capacity assignment; job-running suites align
- * the Fabric runtime with alignWorkspaceRuntime. See tools/verify_fabric_access.py for setup.
+ * A missing workspace is created on the first active capacity unless the run is a cleanup preview
+ * (see FabricIntegrationWorkspace). Job-running suites set its Fabric runtime with alignWorkspaceRuntime.
  */
 object FabricTestConstants {
 
@@ -59,6 +57,8 @@ object FabricTestConstants {
     if (scalaBinary == "2.13") "spark4.0-scala2.13" else "spark3.5"
   }
 
+  private def integrationWorkspaceName: String = s"$workspacePrefix $INTEGRATION_USERNAME $sparkVersionSuffix"
+
   /**
    * Resolves the integration workspace ID at runtime by querying the Fabric API.
    * Looks for a workspace named "{prefix} {username} {sparkVersion}".
@@ -66,29 +66,18 @@ object FabricTestConstants {
    */
   def getIntegrationWorkspaceId(): String = {
     val client = FabricAuthenticatedHttpClient(INTEGRATION_APP_ID, INTEGRATION_REDIRECT_URI)
-    val expectedWorkspaceName = s"$workspacePrefix $INTEGRATION_USERNAME $sparkVersionSuffix"
-
-    val response = client.getRequest("https://api.fabric.microsoft.com/v1/workspaces")
-    val workspaces = response.asJsObject.fields("value").convertTo[List[JsObject]]
-
-    val matchingWorkspace = workspaces.find { workspace =>
-      workspace.fields.get("displayName").exists(_.convertTo[String] == expectedWorkspaceName)
-    }
-
-    matchingWorkspace match {
-      case Some(workspace) =>
-        val workspaceId = workspace.fields("id").convertTo[String]
-        println(s"Resolved integration workspace: '$expectedWorkspaceName' -> $workspaceId")
-        workspaceId
-      case None =>
-        val availableNames = workspaces.flatMap(
-          _.fields.get("displayName").map(_.convertTo[String])).mkString(", ")
-        throw new IllegalArgumentException(
-          s"Could not find workspace named '$expectedWorkspaceName'. Available workspaces: $availableNames")
-    }
+    FabricIntegrationWorkspace.find(integrationWorkspaceName, client.getRequest)
   }
 
-  lazy val INTEGRATION_WORKSPACE_ID: String = getIntegrationWorkspaceId()
+  /** Resolves the workspace, creating it on an active capacity when it's missing and the run isn't a preview. */
+  lazy val INTEGRATION_WORKSPACE_ID: String = {
+    val client = FabricAuthenticatedHttpClient(INTEGRATION_APP_ID, INTEGRATION_REDIRECT_URI)
+    FabricIntegrationWorkspace.resolve(
+      integrationWorkspaceName,
+      cleanupPreview = sys.env.get("SYNAPSEML_FABRIC_CLEANUP_DRY_RUN").contains("true"),
+      client.getRequest,
+      (uri, body) => client.postRequest(uri, body))
+  }
 
   /**
    * Sets the workspace's default Fabric runtime to the one this Spark build needs (see FabricWorkspaceRuntime).
