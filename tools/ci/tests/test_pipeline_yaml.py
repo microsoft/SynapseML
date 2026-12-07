@@ -566,12 +566,12 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
     certificate_job = jobs["FabricTestCertificate"]
 
     # The certificate vault admits only this pool's network, so nothing else reads it.
-    assert certificate_job["pool"] == {"name": "ELITE-NBUtils-azurelinux3-nsp-pool"}
+    assert certificate_job["pool"] == {"name": "synapseml-ci-nsp-pool"}
     assert certificate_job["dependsOn"] == "BuildAndCacheSbt"
     for name, job in jobs.items():
         if name != "FabricTestCertificate":
             assert "fabric-cert-kv-name" not in yaml.safe_dump(job), name
-            assert "ELITE-NBUtils" not in yaml.safe_dump(job), name
+            assert "nsp-pool" not in yaml.safe_dump(job), name
     assert "fabric-cert-kv-name" not in FABRIC_KEY_VAULT_TPL.read_text()
 
     # The job is always part of the run. A failed fetch only warns, because PRs that
