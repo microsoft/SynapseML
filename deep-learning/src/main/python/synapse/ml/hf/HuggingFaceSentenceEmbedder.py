@@ -97,7 +97,8 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
             raise ValueError(
                 "Invalid runtime specified. Choose from 'cpu', 'cuda', 'tensorrt'"
             )
-        self.setOrDefault(self.runtime, value)
+        self._set(runtime=value)
+        return self
 
     def getRuntime(self):
         return self.getOrDefault(self.runtime)
