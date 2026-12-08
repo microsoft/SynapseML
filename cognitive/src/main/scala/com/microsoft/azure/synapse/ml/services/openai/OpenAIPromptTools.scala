@@ -58,8 +58,16 @@ trait HasOpenAIPromptToolOutput extends HasOpenAIToolParams with HasOpenAIToolCa
   /** Prompt params that the unified AIPrompt request adapter does not translate. */
   private[services] def promptToolParams: Seq[Param[_]] = toolParams ++ Seq(toolCallsCol, toolResultsCol)
 
-  private[openai] def promptToolColumns: Seq[(String, String)] =
-    toolCallsOutput.map("toolCallsCol" -> _).toSeq ++ get(toolResultsCol).map("toolResultsCol" -> _)
+  /** Tool columns that must not collide with this stage's other columns; empty without tool calling. */
+  private[openai] def promptToolColumns: Seq[(String, String)] = {
+    val toolColumns = toolCallsOutput.map("toolCallsCol" -> _).toSeq ++ get(toolResultsCol).map("toolResultsCol" -> _)
+    if (toolColumns.isEmpty) {
+      toolColumns
+    } else {
+      toolColumns ++ get(usageCol).map("usageCol" -> _) ++
+        (if (storesResponses) Seq("responseIdCol" -> getResponseIdCol) else Seq.empty)
+    }
+  }
 
   override protected def toolCallsExpr(outputCol: String): Column =
     if (getApiType == "responses") OpenAIToolColumns.responsesToolCalls(outputCol)
@@ -110,6 +118,7 @@ trait HasOpenAIPromptToolOutput extends HasOpenAIToolParams with HasOpenAIToolCa
       require(OpenAIColumnUtils.hasColumn(schema, getToolCallsCol),
         s"toolResultsCol with apiType='chat_completions' rebuilds the conversation from toolCallsCol " +
           s"'$getToolCallsCol', which is not in the input DataFrame")
+      OpenAIToolColumns.toolCallsElement(toolCallsCol.name, columnType(schema, getToolCallsCol))
     }
   }
 

@@ -196,6 +196,26 @@ class OpenAIPromptToolsSuite extends TestBase {
       StructField("id", StringType), StructField("output", StringType))))), "with call_id and output")
     rejects(continuation("responses").setToolResultsCol("answer"), input, "toolResultsCol 'answer'")
     rejects(continuation("responses").setToolCallsCol("answer"), input, "toolCallsCol 'answer'")
+    val stringCalls = StructType(input.map(field =>
+      if (field.name == "tool_calls") StructField("tool_calls", StringType) else field))
+    rejects(continuation("chat_completions"), stringCalls,
+      "toolCallsCol must be an array of structs with string call_id, name and arguments fields")
+  }
+
+  test("tool columns must not collide with the response id or usage columns") {
+    def rejects(prompt: OpenAIPrompt, message: String): Unit = {
+      val error = intercept[IllegalArgumentException](prompt.transformSchema(inputSchema))
+      assert(error.getMessage.contains(message), error.getMessage)
+    }
+    rejects(configuredPrompt.setResponseIdCol("calls").setToolCallsCol("calls"),
+      "toolCallsCol 'calls' must be different from responseIdCol 'calls'")
+    rejects(configuredPrompt.setUsageCol("calls").setToolCallsCol("calls"),
+      "toolCallsCol 'calls' must be different from usageCol 'calls'")
+    rejects(configuredPrompt.setToolResultsCol("response_id").setResponseIdCol("response_id")
+      .setPreviousResponseIdCol("response_id"), "toolResultsCol 'response_id' must be different from responseIdCol")
+    // Without tools these columns keep their existing, unchecked behavior.
+    new OpenAIPrompt().setApiType("responses").setPromptTemplate("{city}").setDeploymentName("gpt-5.1")
+      .setStore(true).setResponseIdCol("shared").setToolCallsCol("shared").transformSchema(inputSchema)
   }
 
   test("Prompt tool params survive save and load") {

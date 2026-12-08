@@ -343,7 +343,8 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
       StructField("messages", ToolTestFixtures.MessagesArrayType),
       StructField("items", StringType),
       StructField("outputs", ToolTestFixtures.ToolResultsType),
-      StructField("response_id", StringType)
+      StructField("response_id", StringType),
+      StructField("count", IntegerType)
     ))
     def rejects(transformer: OpenAIResponses, message: String): Unit = {
       val error = intercept[IllegalArgumentException](transformer.transformSchema(schema))
@@ -374,6 +375,10 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
       "tools column 'outputs' must have type string")
     rejects(new OpenAIResponses().setMessagesCol("messages").setTools("[]").setToolChoice("required"),
       "requires at least one tool")
+    rejects(new OpenAIResponses().setMessagesCol("messages").setConversationCol("count"),
+      "conversation column 'count' must have type string; got int")
+    rejects(new OpenAIResponses().setToolResultsCol("outputs").setPreviousResponseIdCol("count")
+      .setTools(ToolTestFixtures.WeatherToolJson), "previousResponseId column 'count' must have type string; got int")
     new OpenAIResponses().setMessagesCol("messages").setTools("[]").setToolChoice("auto").transformSchema(schema)
   }
 

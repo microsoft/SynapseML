@@ -351,6 +351,13 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
       val bodies = requests.iterator().asScala.toSeq
       assert(bodies.size === 1)
       assert(bodies.head.contains("resp_valid"))
+
+      // A blank scalar previous_response_id is not continuation context either.
+      val blankScalar = continuation(url).setPreviousResponseId(" ")
+      val blank = blankScalar.transform(toolResultsDf(rows.take(1))).collect().head
+      assert(blank.getAs[Row](blankScalar.getErrorCol).getAs[String]("response")
+        .startsWith("tool results need a previous_response_id"))
+      assert(requests.size() === 1)
     }
   }
 

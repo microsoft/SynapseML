@@ -24,11 +24,11 @@ private[openai] trait OpenAIResponsesContinuation {
 
   /** True when the row has a non-blank previous_response_id or conversation. */
   private def storedContextColumn: Column = {
-    val contextParams = Seq(previousResponseId, conversation)
-    if (contextParams.exists(param => get(param).orElse(getDefault(param)).exists(_.isLeft))) {
+    val contexts = Seq(previousResponseId, conversation).flatMap(param => get(param).orElse(getDefault(param)))
+    if (contexts.exists(_.left.exists(value => Option(value).exists(_.trim.nonEmpty)))) {
       F.lit(true)
     } else {
-      contextParams.flatMap(param => get(param).flatMap(_.right.toOption))
+      contexts.flatMap(_.right.toOption)
         .map(column => F.coalesce(F.trim(F.col(column)) =!= "", F.lit(false)))
         .reduceOption(_ || _)
         .getOrElse(F.lit(false))
@@ -55,8 +55,18 @@ private[openai] trait OpenAIResponsesContinuation {
     }
   }
 
+  private def requireStringColumn(schema: StructType, paramName: String, column: String): Unit =
+    OpenAIColumnUtils.findField(schema, column).foreach { field =>
+      require(field.dataType == StringType,
+        s"$paramName column '${field.name}' must have type string; got ${field.dataType.simpleString}")
+    }
+
   private[openai] def validateContinuationInputs(schema: StructType): Unit = {
     val hasStoredContext = isSet(previousResponseId) || isSet(conversation)
+    get(conversation).flatMap(_.right.toOption).foreach(requireStringColumn(schema, conversation.name, _))
+    if (hasContinuationInput) {
+      get(previousResponseId).flatMap(_.right.toOption).foreach(requireStringColumn(schema, previousResponseId.name, _))
+    }
     get(inputItemsCol).foreach { column =>
       val dataType = columnType(schema, column)
       require(dataType == StringType, s"inputItemsCol must have type string; got ${dataType.simpleString}")

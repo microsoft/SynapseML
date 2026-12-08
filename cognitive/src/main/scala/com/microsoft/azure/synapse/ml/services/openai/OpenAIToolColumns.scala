@@ -44,6 +44,16 @@ private[openai] object OpenAIToolColumns {
         s"$paramName must be an array of structs with call_id and output fields; got ${other.simpleString}")
   }
 
+  /** Element type of a tool calls column read back by a Chat continuation; other fields are ignored. */
+  def toolCallsElement(paramName: String, dataType: DataType): StructType = dataType match {
+    case ArrayType(element: StructType, _) if Seq("call_id", "name", "arguments").forall(name =>
+      element.fields.exists(field => field.name == name && field.dataType == StringType)) =>
+      element
+    case other =>
+      throw new IllegalArgumentException(s"$paramName must be an array of structs with string call_id, name and " +
+        s"arguments fields; got ${other.simpleString}")
+  }
+
   private def asString(value: Column, dataType: DataType): Column = dataType match {
     case StringType => value
     case _: StructType | _: MapType | _: ArrayType => F.to_json(value)
