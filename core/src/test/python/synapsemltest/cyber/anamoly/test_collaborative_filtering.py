@@ -759,6 +759,83 @@ class TestAccessAnomaly(unittest.TestCase):
                 inter_test_scored_tag.toPandas(),
             )
 
+    def test_save_and_load_with_path_suffix(self):
+        model = data_set.get_default_access_anomaly_model()
+        path_suffix = "batch-7"
+
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            model.save(tmpdirname, path_suffix=path_suffix)
+            loaded_model = AccessAnomalyModel.load(
+                sc,
+                tmpdirname,
+                path_suffix=path_suffix,
+            )
+            try:
+                tenant_col = model.tenant_col
+                user_col = model.user_col
+                res_col = model.res_col
+
+                assert loaded_model.tenant_col == tenant_col
+                assert loaded_model.user_col == user_col
+                assert loaded_model.user_vec_col == model.user_vec_col
+                assert loaded_model.res_col == res_col
+                assert loaded_model.res_vec_col == model.res_vec_col
+                assert loaded_model.output_col == model.output_col
+
+                assert_frame_equal(
+                    model.user_mapping_df.orderBy(tenant_col, user_col).toPandas(),
+                    loaded_model.user_mapping_df.orderBy(
+                        tenant_col,
+                        user_col,
+                    ).toPandas(),
+                )
+                assert_frame_equal(
+                    model.res_mapping_df.orderBy(tenant_col, res_col).toPandas(),
+                    loaded_model.res_mapping_df.orderBy(
+                        tenant_col,
+                        res_col,
+                    ).toPandas(),
+                )
+
+                intra_test_scored = model.transform(data_set.intra_test).orderBy(
+                    tenant_col,
+                    user_col,
+                    res_col,
+                )
+                intra_test_scored_tag = loaded_model.transform(
+                    data_set.intra_test,
+                ).orderBy(
+                    tenant_col,
+                    user_col,
+                    res_col,
+                )
+
+                assert_frame_equal(
+                    intra_test_scored.toPandas(),
+                    intra_test_scored_tag.toPandas(),
+                )
+
+                inter_test_scored = model.transform(data_set.inter_test).orderBy(
+                    tenant_col,
+                    user_col,
+                    res_col,
+                )
+                inter_test_scored_tag = loaded_model.transform(
+                    data_set.inter_test,
+                ).orderBy(
+                    tenant_col,
+                    user_col,
+                    res_col,
+                )
+
+                assert_frame_equal(
+                    inter_test_scored.toPandas(),
+                    inter_test_scored_tag.toPandas(),
+                )
+            finally:
+                loaded_model.user_mapping_df.unpersist()
+                loaded_model.res_mapping_df.unpersist()
+
     def test_enrich_and_normalize(self):
         training = Dataset.create_new_training(1.0).cache()
 

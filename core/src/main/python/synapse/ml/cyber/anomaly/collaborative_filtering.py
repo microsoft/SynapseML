@@ -368,9 +368,11 @@ class AccessAnomalyModel(Transformer):
         spark: SQLContext,
         path: str,
         output_format: str = "parquet",
+        path_suffix: str = "",
     ) -> "AccessAnomalyModel":
+        """Load model components from their paths, including an optional suffix."""
         metadata_df = spark.read.format(output_format).load(
-            os.path.join(path, "metadata_df"),
+            os.path.join(path, "metadata_df", path_suffix),
         )
         assert metadata_df.count() == 1
 
@@ -395,7 +397,7 @@ class AccessAnomalyModel(Transformer):
 
         history_access_df = (
             spark.read.format(output_format).load(
-                os.path.join(path, "history_access_df"),
+                os.path.join(path, "history_access_df", path_suffix),
             )
             if has_history_access_df
             else None
@@ -403,7 +405,7 @@ class AccessAnomalyModel(Transformer):
 
         user2component_mappings_df = (
             spark.read.format(output_format).load(
-                os.path.join(path, "user2component_mappings_df"),
+                os.path.join(path, "user2component_mappings_df", path_suffix),
             )
             if has_user2component_mappings_df
             else None
@@ -411,7 +413,7 @@ class AccessAnomalyModel(Transformer):
 
         res2component_mappings_df = (
             spark.read.format(output_format).load(
-                os.path.join(path, "res2component_mappings_df"),
+                os.path.join(path, "res2component_mappings_df", path_suffix),
             )
             if has_res2component_mappings_df
             else None
@@ -419,7 +421,7 @@ class AccessAnomalyModel(Transformer):
 
         user_feature_vector_mapping_df = (
             spark.read.format(output_format).load(
-                os.path.join(path, "user_feature_vector_mapping_df"),
+                os.path.join(path, "user_feature_vector_mapping_df", path_suffix),
             )
             if has_user_feature_vector_mapping_df
             else None
@@ -427,7 +429,7 @@ class AccessAnomalyModel(Transformer):
 
         res_feature_vector_mapping_df = (
             spark.read.format(output_format).load(
-                os.path.join(path, "res_feature_vector_mapping_df"),
+                os.path.join(path, "res_feature_vector_mapping_df", path_suffix),
             )
             if has_res_feature_vector_mapping_df
             else None
