@@ -4,6 +4,7 @@
 package com.microsoft.azure.synapse.ml.services.openai
 
 import com.microsoft.azure.synapse.ml.core.test.fuzzing.{TestObject, TransformerFuzzing}
+import com.microsoft.azure.synapse.ml.core.utils.ModelEquality
 import org.apache.http.util.EntityUtils
 import org.apache.spark.ml.util.MLReadable
 import org.apache.spark.sql.{DataFrame, Row, functions => F}
@@ -498,6 +499,20 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
     Seq("parallelToolCalls", "maxToolCalls", "conversation").foreach(name => assert(names.contains(name), name))
     assert(!names.contains("tools"))
     assert(!names.contains("toolChoice"))
+  }
+
+  test("a stage rebuilt from its explicit params with a new uid still matches the saved stage") {
+    // Generated Python and R tests rebuild stages this way, so the uid-based toolCallsCol default must not count.
+    val original = configured
+    val rebuilt = new OpenAIResponses()
+    original.extractParamMap().toSeq.filter(pair => original.isSet(pair.param))
+      .foreach(pair => rebuilt.set(rebuilt.getParam(pair.param.name), pair.value))
+    assert(rebuilt.getToolCallsCol !== original.getToolCallsCol)
+    val originalPath = tmpDir.resolve("responses-tools-original").toString
+    val rebuiltPath = tmpDir.resolve("responses-tools-rebuilt").toString
+    original.write.overwrite().save(originalPath)
+    rebuilt.write.overwrite().save(rebuiltPath)
+    ModelEquality.assertEqual(classOf[OpenAIResponses].getName, originalPath, rebuiltPath)
   }
 
   test("generated Python exposes the tool setters without column helpers") {

@@ -405,13 +405,11 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
   }
 
   override private[openai] def getOutputMessageText(outputColName: String): org.apache.spark.sql.Column = {
-    // Read the last message item, so text that accompanies tool calls is not hidden by them.
-    val messageEntries = F.filter(F.col(outputColName).getField("output"),
-      entry => entry.getField("type").isNull || entry.getField("type") === "message")
-    val lastOutputEntry = F.when(F.size(messageEntries) > 0, F.element_at(messageEntries, -1))
-    val textValues = F.transform(lastOutputEntry.getField("content"), part => part.getField("text"))
-    val definedTextValues = F.filter(textValues, text => text.isNotNull)
-    F.when(F.size(definedTextValues) > 0, F.element_at(definedTextValues, 1))
+    // Read the last entry that has text, so text that accompanies tool calls is not hidden by them.
+    val entryTexts = F.transform(F.col(outputColName).getField("output"), entry =>
+      F.filter(F.transform(entry.getField("content"), part => part.getField("text")), text => text.isNotNull))
+    val withText = F.filter(entryTexts, texts => F.size(texts) > 0)
+    F.when(F.size(withText) > 0, F.element_at(F.element_at(withText, -1), 1))
   }
 
   private def outputEntries(outputRow: Row): Seq[Row] = {
