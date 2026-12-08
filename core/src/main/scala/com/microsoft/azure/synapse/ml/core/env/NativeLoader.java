@@ -74,7 +74,7 @@ public class NativeLoader implements Serializable {
             }
             catch (Exception ee) {
                 if (isArm64()) {
-                    throw unsupportedOnArm(libName, ee);
+                    throw unsupportedOnArm(libName, ee, e);
                 }
                 throw new UnsatisfiedLinkError(String.format(
                         "Could not load the native libraries because " +
@@ -83,18 +83,22 @@ public class NativeLoader implements Serializable {
             }
             catch (UnsatisfiedLinkError ee) {
                 if (isArm64()) {
-                    throw unsupportedOnArm(libName, ee);
+                    throw unsupportedOnArm(libName, ee, e);
                 }
                 throw ee;
             }
         }
     }
 
-    private UnsupportedOperationException unsupportedOnArm(String libName, Throwable cause) {
-        return new UnsupportedOperationException(String.format(
+    private UnsupportedOperationException unsupportedOnArm(String libName, Throwable cause,
+                                                           UnsatisfiedLinkError systemLibraryError) {
+        UnsupportedOperationException error = new UnsupportedOperationException(String.format(
                 "%s is not supported on ARM with the available native library %s. " +
                 "Install a compatible ARM64 native library or use x64 compute. Resource path: %s",
                 componentName, libName, resourcesPath), cause);
+        // Keep the java.library.path failure, which explains why an installed library was not used.
+        error.addSuppressed(systemLibraryError);
+        return error;
     }
 
     public static boolean isArm64() {

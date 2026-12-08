@@ -23,14 +23,14 @@ class OpenCVArmNativeSuite extends TestBase {
         val error = intercept[UnsupportedOperationException] {
           OpenCVUtils.loadOpenCVFunc(Iterator.empty)
         }
-        assert(error.getMessage.contains("OpenCV image transforms is not supported on ARM"))
+        assert(error.getMessage.contains("OpenCV image transformation is not supported on ARM"))
         assert(error.getMessage.contains("x64 compute"))
         val transformError = intercept[Exception] {
           transformer.transform(data).collect()
         }
         val causes = Iterator.iterate[Throwable](transformError)(_.getCause).takeWhile(_ != null)
         assert(causes.exists(cause => cause.isInstanceOf[UnsupportedOperationException] &&
-          cause.getMessage.contains("OpenCV image transforms is not supported on ARM")))
+          cause.getMessage.contains("OpenCV image transformation is not supported on ARM")))
       }
     } finally {
       System.setProperty("os.arch", originalArch)

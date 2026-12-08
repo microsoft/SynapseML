@@ -63,7 +63,8 @@ class VowpalWabbitArmNativeSuite extends TestBase {
         }.get
         output.closeEntry()
       }.get
-      val loader = new URLClassLoader(Array(jarFile.toURI.toURL), ClassLoader.getPlatformClassLoader) {
+      // The system loader's parent is the extension loader on Java 8 and the platform loader on Java 9+.
+      val loader = new URLClassLoader(Array(jarFile.toURI.toURL), ClassLoader.getSystemClassLoader.getParent) {
         override protected def findLibrary(name: String): String = jarFile.getAbsolutePath + ".missing"
       }
       StreamUtilities.using(loader) { isolated =>
