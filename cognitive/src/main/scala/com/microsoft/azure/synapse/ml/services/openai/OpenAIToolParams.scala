@@ -245,10 +245,8 @@ trait HasOpenAICommonToolParams extends HasServiceParams with Wrappable {
 
   private[openai] def validateToolColumnTypes(schema: StructType): Unit =
     toolColumnTypes.foreach { case (param, expected, accepts) =>
-      get(param).flatMap(_.right.toOption).flatMap(OpenAIColumnUtils.findField(schema, _)).foreach { field =>
-        require(accepts(field.dataType),
-          s"${param.name} column '${field.name}' must have type $expected; got ${field.dataType.simpleString}")
-      }
+      get(param).flatMap(_.right.toOption).foreach(column =>
+        OpenAIToolValidation.requireColumnType(schema, param.name, column, expected, accepts))
     }
 
   /** Row errors for column-bound values that the scalar setters reject eagerly. */
@@ -421,6 +419,16 @@ trait HasOpenAIToolCallOutput extends HasOpenAICommonToolParams {
 
 private[openai] object OpenAIToolValidation {
   private val RequirementPrefix = "requirement failed: "
+
+  /** Checks a column-bound service setting; like other service columns, it must use the input's exact name. */
+  def requireColumnType(schema: StructType, paramName: String, column: String, expected: String,
+                        accepts: DataType => Boolean): Unit =
+    OpenAIColumnUtils.findField(schema, column).foreach { field =>
+      require(field.name == column, s"$paramName column '$column' must use the input column's exact name " +
+        s"'${field.name}'")
+      require(accepts(field.dataType),
+        s"$paramName column '${field.name}' must have type $expected; got ${field.dataType.simpleString}")
+    }
 
   def messageOf(error: Throwable): String =
     Option(error.getMessage).map(_.stripPrefix(RequirementPrefix)).getOrElse(error.getClass.getSimpleName)

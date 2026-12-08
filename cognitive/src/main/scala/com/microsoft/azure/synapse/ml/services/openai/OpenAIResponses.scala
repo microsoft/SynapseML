@@ -252,12 +252,18 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
 
   override protected def toolCallsExpr(outputCol: String): Column = OpenAIToolColumns.responsesToolCalls(outputCol)
 
-  private def validatePublicColumnNames(): Unit =
+  private def validatePublicColumnNames(): Unit = {
+    // Continuation ids are read before this stage writes its outputs, so they must not share a column.
+    val contextColumns = get(conversation).flatMap(_.right.toOption).map("conversationCol" -> _).toSeq ++
+      (if (hasContinuationInput) get(previousResponseId).flatMap(_.right.toOption).map("previousResponseIdCol" -> _)
+      else None)
     OpenAIColumnUtils.validateDistinctColumns((get(messagesCol).map("messagesCol" -> _).toSeq ++ Seq(
       "outputCol" -> getOutputCol,
       "errorCol" -> getErrorCol
     ) ++ toolCallsOutput.map("toolCallsCol" -> _) ++ get(replayItemsCol).map("replayItemsCol" -> _) ++
-      get(inputItemsCol).map("inputItemsCol" -> _) ++ get(toolResultsCol).map("toolResultsCol" -> _)): _*)
+      get(inputItemsCol).map("inputItemsCol" -> _) ++ get(toolResultsCol).map("toolResultsCol" -> _) ++
+      contextColumns): _*)
+  }
 
   override def transform(dataset: Dataset[_]): DataFrame = {
     transferGlobalParamsToParamMap()

@@ -56,10 +56,7 @@ private[openai] trait OpenAIResponsesContinuation {
   }
 
   private def requireStringColumn(schema: StructType, paramName: String, column: String): Unit =
-    OpenAIColumnUtils.findField(schema, column).foreach { field =>
-      require(field.dataType == StringType,
-        s"$paramName column '${field.name}' must have type string; got ${field.dataType.simpleString}")
-    }
+    OpenAIToolValidation.requireColumnType(schema, paramName, column, "string", _ == StringType)
 
   private[openai] def validateContinuationInputs(schema: StructType): Unit = {
     val hasStoredContext = isSet(previousResponseId) || isSet(conversation)

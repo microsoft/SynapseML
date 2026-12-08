@@ -380,6 +380,16 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
       "conversation column 'count' must have type string; got int")
     rejects(new OpenAIResponses().setToolResultsCol("outputs").setPreviousResponseIdCol("count")
       .setTools(ToolTestFixtures.WeatherToolJson), "previousResponseId column 'count' must have type string; got int")
+    rejects(new OpenAIResponses().setMessagesCol("messages").setConversationCol("response_id")
+      .setErrorCol("response_id"), "errorCol 'response_id' must be different from conversationCol 'response_id'")
+    rejects(new OpenAIResponses().setToolResultsCol("outputs").setPreviousResponseIdCol("response_id")
+      .setErrorCol("response_id").setTools(ToolTestFixtures.WeatherToolJson),
+      "errorCol 'response_id' must be different from previousResponseIdCol 'response_id'")
+    // Like other service columns, column-bound settings must use the input's exact column name.
+    rejects(new OpenAIResponses().setMessagesCol("messages").setToolsCol("ITEMS"),
+      "tools column 'ITEMS' must use the input column's exact name 'items'")
+    rejects(new OpenAIResponses().setMessagesCol("messages").setConversationCol("RESPONSE_ID"),
+      "conversation column 'RESPONSE_ID' must use the input column's exact name 'response_id'")
     new OpenAIResponses().setMessagesCol("messages").setTools("[]").setToolChoice("auto").transformSchema(schema)
   }
 
