@@ -410,12 +410,20 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
     new StringEntity(encoded, ContentType.APPLICATION_JSON)
   }
 
+  // Without tools the answer is the last output item's text, as before. With tools it is the last message item's
+  // text, so text that accompanies tool calls is kept and reasoning content never becomes the answer.
   override private[openai] def getOutputMessageText(outputColName: String): org.apache.spark.sql.Column = {
-    // Read the last entry that has text, so text that accompanies tool calls is not hidden by them.
-    val entryTexts = F.transform(F.col(outputColName).getField("output"), entry =>
-      F.filter(F.transform(entry.getField("content"), part => part.getField("text")), text => text.isNotNull))
-    val withText = F.filter(entryTexts, texts => F.size(texts) > 0)
-    F.when(F.size(withText) > 0, F.element_at(F.element_at(withText, -1), 1))
+    val outputEntries = F.col(outputColName).getField("output")
+    val message = OpenAIToolUtils.MessageItemType
+    val answerEntries = if (toolsConfigured) {
+      F.filter(outputEntries, entry => F.coalesce(entry.getField("type"), F.lit(message)) === message)
+    } else {
+      outputEntries
+    }
+    val lastOutputEntry = F.when(F.size(answerEntries) > 0, F.element_at(answerEntries, -1))
+    val textValues = F.transform(lastOutputEntry.getField("content"), part => part.getField("text"))
+    val definedTextValues = F.filter(textValues, text => text.isNotNull)
+    F.when(F.size(definedTextValues) > 0, F.element_at(definedTextValues, 1))
   }
 
   private def outputEntries(outputRow: Row): Seq[Row] = {
@@ -426,6 +434,15 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
     outputEntries(outputRow).lastOption
   }
 
+  private def isMessageEntry(entry: Row): Boolean =
+    Option(entry).exists(item => !item.schema.fieldNames.contains("type") ||
+      Option(item.getAs[String]("type")).forall(_ == OpenAIToolUtils.MessageItemType))
+
+  /** The output item that holds the answer, chosen as in `getOutputMessageText`. */
+  private def answerEntry(outputRow: Row): Option[Row] = {
+    if (toolsConfigured) outputEntries(outputRow).filter(isMessageEntry).lastOption else lastOutputEntry(outputRow)
+  }
+
   private def firstDefinedText(contentParts: Seq[Row]): Option[String] = {
     contentParts.iterator
       .flatMap(part => Option(part.getAs[String]("text")))
@@ -433,8 +450,8 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
       .headOption
   }
 
-  private def lastOutputText(outputRow: Row): Option[String] = {
-    lastOutputEntry(outputRow).flatMap { outputEntry =>
+  private def answerText(outputRow: Row): Option[String] = {
+    answerEntry(outputRow).flatMap { outputEntry =>
       firstDefinedText(Option(outputEntry.getAs[Seq[Row]]("content")).getOrElse(Seq.empty))
     }
   }
@@ -446,7 +463,7 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
         Option(row.getAs[Seq[Row]]("output")).exists(_.isEmpty)
     }
     // A function call is a complete answer even when the response carries no message text.
-    !completedEmpty && !OpenAIToolColumns.hasFunctionCall(outputRow) && lastOutputText(outputRow).isEmpty
+    !completedEmpty && !OpenAIToolColumns.hasFunctionCall(outputRow) && answerText(outputRow).isEmpty
   }
 
   override private[openai] def getFilterReason(outputRow: Row): String = {

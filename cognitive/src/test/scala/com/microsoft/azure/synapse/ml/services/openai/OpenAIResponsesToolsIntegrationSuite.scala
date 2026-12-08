@@ -458,4 +458,42 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
       assert(stateless.getMessage.contains("do not set store=False"))
     }
   }
+
+  test("OpenAIPrompt never returns reasoning content as the answer") {
+    // Reasoning models behind OpenAI-compatible endpoints can return their raw reasoning text as content.
+    val reasoning = """{"type":"reasoning","id":"rs_1","summary":[],""" +
+      """"content":[{"type":"reasoning_text","text":"I should call get_weather."}]}"""
+    val call = """{"type":"function_call","id":"fc_1","call_id":"call_a","name":"get_weather",""" +
+      """"arguments":"{\"city\":\"Seattle\"}","status":"completed"}"""
+    val filtered = """{"type":"message","id":"msg_1","role":"assistant","status":"content_filter","content":null}"""
+    def response(id: String, incomplete: String, items: String*): String =
+      s"""{"id":"$id","object":"response","created_at":"1","model":"gpt-oss","output":[${items.mkString(",")}],
+         |"system_fingerprint":null,"usage":null,"incomplete_details":$incomplete}""".stripMargin
+    withResponder { body =>
+      if (body.contains("Seattle")) response("resp_call", "null", reasoning, call)
+      else if (body.contains("Denver")) response("resp_cut", """{"reason":"max_output_tokens"}""", reasoning)
+      else response("resp_filtered", "null", reasoning, filtered)
+    } { (url, _) =>
+      val prompt = weatherPrompt(url)
+      val rows = byCity(prompt.transform(Seq("Seattle", "Denver").toDF("city")))
+      assert(rows("Seattle").getAs[String]("answer") == null) //scalastyle:ignore null
+      assert(rows("Seattle").getAs[Seq[Row]]("tool_calls").map(_.getAs[String]("call_id")) === Seq("call_a"))
+      assert(rows("Seattle").getAs[Row](prompt.getErrorCol) == null) //scalastyle:ignore null
+      assert(rows("Denver").getAs[String]("answer") == null) //scalastyle:ignore null
+      assert(rows("Denver").getAs[Row](prompt.getErrorCol).getAs[String]("response") === "max_output_tokens")
+
+      // Without tools the answer is still the last output item's text, as before tool calling was added.
+      val plain = new OpenAIPrompt()
+        .setUrl(url)
+        .setDeploymentName("gpt-5.1")
+        .setSubscriptionKey("local-stub-key")
+        .setApiType("responses")
+        .setPromptTemplate("What is the weather in {city}?")
+        .setOutputCol("answer")
+        .setConcurrency(1)
+      val boston = plain.transform(Seq("Boston").toDF("city")).collect().head
+      assert(boston.getAs[String]("answer") == null) //scalastyle:ignore null
+      assert(boston.getAs[Row](plain.getErrorCol).getAs[String]("response") === "content_filter")
+    }
+  }
 }

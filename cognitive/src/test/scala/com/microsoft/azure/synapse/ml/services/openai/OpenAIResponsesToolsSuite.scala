@@ -276,7 +276,7 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
   }
 
   test("output text accompanies tool calls, and tool-call responses are not content-filter errors") {
-    val transformer = new OpenAIResponses()
+    val transformer = new OpenAIResponses().setTools(ToolTestFixtures.WeatherToolJson)
     val text = wrappedResponse(ToolTestFixtures.MixedResponseJson)
       .select(transformer.getOutputMessageText("out").as("text"))
       .collect().head.getAs[String]("text")

@@ -38,6 +38,7 @@ object OpenAIToolUtils {
 
   val FunctionCallItemType = "function_call"
   val FunctionCallOutputItemType = "function_call_output"
+  val MessageItemType = "message"
   val ReasoningItemType = "reasoning"
   val EncryptedContentField = "encrypted_content"
 
