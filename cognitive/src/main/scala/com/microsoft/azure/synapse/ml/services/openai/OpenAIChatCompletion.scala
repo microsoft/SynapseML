@@ -178,6 +178,7 @@ class OpenAIChatCompletion(override val uid: String) extends OpenAIServicesBase(
 
   private def validateChatToolSetup(schema: StructType): Unit = {
     validateToolSetup()
+    validateToolColumnTypes(schema)
     requireNewToolCallsColumn(schema)
     strictParallelWarning(get(url).orElse(getDefault(url))).foreach(message => logWarning(message))
   }
@@ -587,12 +588,15 @@ object OpenAIChatCompletion extends ComplexParamsReadable[OpenAIChatCompletion] 
         case other =>
           throw new IllegalArgumentException(s"Unsupported content type: ${other.typeName}")
       }
-      try toolMessageFields(message) catch {
-        case e: IllegalArgumentException =>
-          throw new IllegalArgumentException(s"messages[$messageIndex] has invalid tool fields: ${e.getMessage}")
-      }
+      validateToolMessageFields(message, messageIndex)
     }
   }
+
+  private def validateToolMessageFields(message: Row, messageIndex: Int): Unit =
+    try toolMessageFields(message) catch {
+      case e: IllegalArgumentException =>
+        throw new IllegalArgumentException(s"messages[$messageIndex] has invalid tool fields: ${e.getMessage}")
+    }
 
   private def encodedMessageContent(message: Row, messageIndex: Int): Any = {
     val (fieldIndex, dataType) = contentField(message, messageIndex)

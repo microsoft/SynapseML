@@ -254,7 +254,8 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
     OpenAIColumnUtils.validateDistinctColumns((get(messagesCol).map("messagesCol" -> _).toSeq ++ Seq(
       "outputCol" -> getOutputCol,
       "errorCol" -> getErrorCol
-    ) ++ get(toolCallsCol).map("toolCallsCol" -> _)): _*)
+    ) ++ get(toolCallsCol).map("toolCallsCol" -> _) ++ get(inputItemsCol).map("inputItemsCol" -> _) ++
+      get(functionCallOutputsCol).map("functionCallOutputsCol" -> _)): _*)
 
   override def transform(dataset: Dataset[_]): DataFrame = {
     transferGlobalParamsToParamMap()
@@ -355,7 +356,7 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
     }
   }
 
-  /** Per-row validation for row-bound tool definitions and continuation inputs. */
+  /** Per-row validation for row-bound tool settings and continuation inputs. */
   private def continuationValidationErrorColumn: Option[Column] = {
     val toolErrors = toolValidationErrorColumn
     if (!hasContinuationInput) {
@@ -364,11 +365,28 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
       val items = get(inputItemsCol).map(F.col).getOrElse(F.lit(null).cast(StringType)) //scalastyle:ignore null
       val outputs = get(functionCallOutputsCol).map(F.col)
         .getOrElse(F.lit(null).cast(OpenAIToolColumns.FunctionCallOutputStructType)) //scalastyle:ignore null
-      val validate = F.udf((itemsValue: String, outputRows: Seq[Row]) => OpenAIToolValidation.errorMessage {
-        OpenAIToolUtils.parseInputItems(itemsValue)
-        OpenAIToolColumns.toFunctionCallOutputs(outputRows)
-      })
-      Some(F.coalesce(toolErrors.toSeq :+ validate(items, outputs): _*))
+      val validate = F.udf((itemsValue: String, outputRows: Seq[Row], hasStoredContext: Boolean) =>
+        OpenAIToolValidation.errorMessage {
+          val replayItems = OpenAIToolUtils.parseInputItems(itemsValue)
+          val functionOutputs = OpenAIToolColumns.toFunctionCallOutputs(outputRows)
+          require(functionOutputs.isEmpty || replayItems.nonEmpty || hasStoredContext,
+            "function_call_output items need a previous_response_id, a conversation, or inputItemsCol " +
+              "replay items in the same row")
+        })
+      Some(F.coalesce(toolErrors.toSeq :+ validate(items, outputs, storedContextColumn): _*))
+    }
+  }
+
+  /** True when the row has a non-blank previous_response_id or conversation. */
+  private def storedContextColumn: Column = {
+    val contextParams = Seq(previousResponseId, conversation)
+    if (contextParams.exists(param => get(param).orElse(getDefault(param)).exists(_.isLeft))) {
+      F.lit(true)
+    } else {
+      contextParams.flatMap(param => get(param).flatMap(_.right.toOption))
+        .map(column => F.coalesce(F.trim(F.col(column)) =!= "", F.lit(false)))
+        .reduceOption(_ || _)
+        .getOrElse(F.lit(false))
     }
   }
 
@@ -380,13 +398,11 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
 
   private def validateResponsesSetup(schema: StructType): Unit = {
     validateToolSetup()
+    validateToolColumnTypes(schema)
     require(isSet(messagesCol) || hasContinuationInput,
       "Set at least one of messagesCol, inputItemsCol or functionCallOutputsCol")
     require(!(isSet(conversation) && isSet(previousResponseId)),
       "conversation and previousResponseId are mutually exclusive")
-    OpenAIColumnUtils.validateDistinctColumns((get(messagesCol).map("messagesCol" -> _).toSeq ++
-      get(inputItemsCol).map("inputItemsCol" -> _) ++
-      get(functionCallOutputsCol).map("functionCallOutputsCol" -> _)): _*)
     validateContinuation(schema)
     requireNewToolCallsColumn(schema)
     strictParallelWarning(get(url).orElse(getDefault(url))).foreach(message => logWarning(message))
@@ -396,15 +412,22 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
     }
   }
 
+  private def columnType(schema: StructType, column: String): DataType =
+    OpenAIColumnUtils.findField(schema, column).map(_.dataType).getOrElse(
+      throw new IllegalArgumentException(s"Column '$column' was not found in the input DataFrame"))
+
   private def validateContinuation(schema: StructType): Unit = {
     val hasStoredContext = isSet(previousResponseId) || isSet(conversation)
+    get(inputItemsCol).foreach { column =>
+      val dataType = columnType(schema, column)
+      require(dataType == StringType, s"inputItemsCol must have type string; got ${dataType.simpleString}")
+    }
     get(functionCallOutputsCol).foreach { column =>
       require(hasStoredContext || isSet(inputItemsCol),
         "functionCallOutputsCol requires previousResponseId, conversation, or inputItemsCol")
       require(get(tools).orElse(getDefault(tools)).isDefined,
         "Tools are not carried across turns; resend tools on the continuation transform")
-      val dataType = OpenAIColumnUtils.findField(schema, column).map(_.dataType).getOrElse(
-        throw new IllegalArgumentException(s"Column '$column' was not found in the input DataFrame"))
+      val dataType = columnType(schema, column)
       require(OpenAIToolColumns.isFunctionCallOutputType(dataType),
         s"functionCallOutputsCol must have type ${OpenAIToolColumns.FunctionCallOutputStructType.simpleString}; " +
           s"got ${dataType.simpleString}")

@@ -336,6 +336,15 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
     rejects(new OpenAIResponses(), "Set at least one of messagesCol")
     rejects(configured.setToolCallsCol("Items"), "Column 'Items' already exists")
     rejects(configured.setToolCallsCol("out"), "toolCallsCol 'out'")
+    rejects(new OpenAIResponses().setMessagesCol("messages").setInputItemsCol("items").setOutputCol("items"),
+      "outputCol 'items' must be different from inputItemsCol 'items'")
+    rejects(new OpenAIResponses().setMessagesCol("messages").setInputItemsCol("outputs"),
+      "inputItemsCol must have type string")
+    rejects(new OpenAIResponses().setMessagesCol("messages").setToolsCol("outputs"),
+      "tools column 'outputs' must have type string")
+    rejects(new OpenAIResponses().setMessagesCol("messages").setTools("[]").setToolChoice("required"),
+      "requires at least one tool")
+    new OpenAIResponses().setMessagesCol("messages").setTools("[]").setToolChoice("auto").transformSchema(schema)
   }
 
   test("setTools distinguishes blank text from an empty JSON array") {

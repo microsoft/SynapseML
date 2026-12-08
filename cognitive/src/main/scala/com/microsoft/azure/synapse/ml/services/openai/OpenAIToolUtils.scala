@@ -418,15 +418,28 @@ object OpenAIToolUtils {
     }
   }
 
+  /** True when the choice forces a tool call, so an empty tools array cannot satisfy it. */
+  def choiceRequiresTool(choice: JsValue): Boolean = choice match {
+    case JsString(mode) => mode == "required"
+    case _: JsObject => true
+    case _ => false
+  }
+
   def parseInputItems(json: String): Vector[JsValue] =
     Option(json).map(_.trim).filter(_.nonEmpty).map { text =>
-      Try(AIJson.parse(text)).toOption match {
-        case Some(JsArray(items)) => items
+      val items = Try(AIJson.parse(text)).toOption match {
+        case Some(JsArray(values)) => values
         case Some(obj: JsObject) => Vector(obj)
         case _ =>
           throw new IllegalArgumentException(
             "inputItemsCol must contain a JSON array of Responses input items or a single item object")
       }
+      items.zipWithIndex.foreach {
+        case (_: JsObject, _) =>
+        case (other, index) =>
+          throw new IllegalArgumentException(s"inputItemsCol item $index must be a JSON object; got ${kindOf(other)}")
+      }
+      items
     }.getOrElse(Vector.empty)
 
   def functionName(tool: JsValue): Option[String] = tool match {

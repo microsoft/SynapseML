@@ -322,6 +322,42 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
     }
   }
 
+  test("rows without continuation context or with non-positive maxToolCalls fail before HTTP") {
+    withServer { (url, requests) =>
+      val schema = StructType(Seq(
+        StructField("id", IntegerType),
+        StructField("tool_results", OpenAIToolColumns.FunctionCallOutputStructType),
+        StructField("response_id", StringType),
+        StructField("max_calls", IntegerType)
+      ))
+      val rows = Seq(
+        Row(1, Seq(ToolTestFixtures.functionOutput("call_a", "ok")), "resp_valid", 2),
+        Row(2, Seq(ToolTestFixtures.functionOutput("call_b", "ok")), " ", 2),
+        Row(3, Seq(ToolTestFixtures.functionOutput("call_c", "ok")), "resp_zero", 0)
+      )
+      val transformer = new OpenAIResponses()
+        .setUrl(url)
+        .setDeploymentName("gpt-5.1")
+        .setSubscriptionKey("local-stub-key")
+        .setFunctionCallOutputsCol("tool_results")
+        .setPreviousResponseIdCol("response_id")
+        .setMaxToolCallsCol("max_calls")
+        .setTools(ToolTestFixtures.WeatherToolJson)
+        .setOutputCol("out")
+        .setConcurrency(1)
+
+      val output = transformer.transform(spark.createDataFrame(rows.asJava, schema)).collect()
+        .sortBy(_.getAs[Int]("id"))
+      def error(index: Int): String = output(index).getAs[Row](transformer.getErrorCol).getAs[String]("response")
+      assert(output.head.getAs[Row]("out") != null) //scalastyle:ignore null
+      assert(error(1).startsWith("function_call_output items need a previous_response_id"))
+      assert(error(2) === "maxToolCalls must be a positive integer")
+      val bodies = requests.iterator().asScala.toSeq
+      assert(bodies.size === 1)
+      assert(bodies.head.contains("resp_valid"))
+    }
+  }
+
   test("OpenAIPrompt retains parsed response and does not flag tool-only rows") {
     withServer { (url, requests) =>
       val prompt = new OpenAIPrompt()

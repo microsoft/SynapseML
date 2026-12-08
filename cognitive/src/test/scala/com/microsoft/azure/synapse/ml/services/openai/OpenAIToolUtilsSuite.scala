@@ -180,6 +180,10 @@ class OpenAIToolUtilsSuite extends TestBase {
     assertThrows[IllegalArgumentException] {
       OpenAIToolUtils.parseInputItems("123")
     }
+    Seq("[null]", """[{"type":"reasoning"},1]""").foreach { text =>
+      val error = intercept[IllegalArgumentException](OpenAIToolUtils.parseInputItems(text))
+      assert(error.getMessage.contains("must be a JSON object"), error.getMessage)
+    }
   }
 
   test("toJsValue handles Scala Java and prebuilt JSON values") {

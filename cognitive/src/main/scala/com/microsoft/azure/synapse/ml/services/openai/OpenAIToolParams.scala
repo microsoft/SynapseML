@@ -7,7 +7,7 @@ import com.microsoft.azure.synapse.ml.codegen.Wrappable
 import com.microsoft.azure.synapse.ml.param.ServiceParam
 import com.microsoft.azure.synapse.ml.services.HasServiceParams
 import org.apache.spark.ml.param.{Param, Params}
-import org.apache.spark.sql.types.{DataType, StructField, StructType}
+import org.apache.spark.sql.types._
 import org.apache.spark.sql.{Column, DataFrame, Row, functions => F}
 import spray.json.DefaultJsonProtocol._
 import spray.json._
@@ -212,7 +212,11 @@ trait HasOpenAICommonToolParams extends HasServiceParams with Wrappable {
       case Some(choice) if choice != JsString("none") && !toolsConfigured =>
         throw new IllegalArgumentException("toolChoice requires tools to be set")
       case Some(choice) =>
-        toolsOpt.foreach(OpenAIToolUtils.validateToolChoiceAgainst(_, choice))
+        toolsOpt.foreach { declared =>
+          require(declared.elements.nonEmpty || !OpenAIToolUtils.choiceRequiresTool(choice),
+            s"toolChoice ${choice.compactPrint} requires at least one tool; tools is an empty array")
+          OpenAIToolUtils.validateToolChoiceAgainst(declared, choice)
+        }
       case None =>
     }
   }
@@ -230,9 +234,26 @@ trait HasOpenAICommonToolParams extends HasServiceParams with Wrappable {
   private def hasColumnBoundToolDefinitions: Boolean =
     Seq(tools, toolChoice).exists(param => get(param).orElse(getDefault(param)).exists(_.isRight))
 
-  /** Per-row tools and toolChoice errors, or null for rows whose tool configuration is valid. */
+  /** Expected Spark types of column-bound tool settings, checked before any row is read. */
+  protected def toolColumnTypes: Seq[(ServiceParam[_], String, DataType => Boolean)] = Seq(
+    (tools, "string", (dataType: DataType) => dataType == StringType),
+    (toolChoice, "string", (dataType: DataType) => dataType == StringType),
+    (parallelToolCalls, "boolean", (dataType: DataType) => dataType == BooleanType))
+
+  private[openai] def validateToolColumnTypes(schema: StructType): Unit =
+    toolColumnTypes.foreach { case (param, expected, accepts) =>
+      get(param).flatMap(_.right.toOption).flatMap(OpenAIColumnUtils.findField(schema, _)).foreach { field =>
+        require(accepts(field.dataType),
+          s"${param.name} column '${field.name}' must have type $expected; got ${field.dataType.simpleString}")
+      }
+    }
+
+  /** Row errors for column-bound values that the scalar setters reject eagerly. */
+  protected def toolValueErrorColumns: Seq[Column] = Seq.empty
+
+  /** Per-row tool setting errors, or null for rows whose tool configuration is valid. */
   private[openai] def toolValidationErrorColumn: Option[Column] = {
-    if (!hasColumnBoundToolDefinitions) {
+    val definitionErrors = if (!hasColumnBoundToolDefinitions) {
       None
     } else {
       val scalarTools = get(tools).flatMap(_.left.toOption).map(OpenAIToolUtils.parseTools)
@@ -249,6 +270,11 @@ trait HasOpenAICommonToolParams extends HasServiceParams with Wrappable {
         }
       })
       Some(validate(column(tools), column(toolChoice)))
+    }
+    (definitionErrors.toSeq ++ toolValueErrorColumns) match {
+      case Seq() => None
+      case Seq(single) => Some(single)
+      case errors => Some(F.coalesce(errors: _*))
     }
   }
 
@@ -289,6 +315,17 @@ trait HasOpenAIToolParams extends HasOpenAICommonToolParams {
 
   def setMaxToolCallsCol(value: String): this.type =
     setVectorParam(maxToolCalls, value)
+
+  override protected def toolColumnTypes: Seq[(ServiceParam[_], String, DataType => Boolean)] =
+    super.toolColumnTypes :+ ((maxToolCalls, "integer", (dataType: DataType) => dataType match {
+      case ByteType | ShortType | IntegerType | LongType => true
+      case _ => false
+    }))
+
+  override protected def toolValueErrorColumns: Seq[Column] =
+    super.toolValueErrorColumns ++ get(maxToolCalls).flatMap(_.right.toOption).map { column =>
+      F.when(F.col(column) <= 0, F.lit("maxToolCalls must be a positive integer"))
+    }
 
   override private[openai] def toolPayloadParams: Seq[ServiceParam[_]] =
     super.toolPayloadParams :+ maxToolCalls
@@ -414,6 +451,7 @@ trait HasOpenAIPromptToolOutput extends HasOpenAIToolParams with HasOpenAIToolCa
         s"""${maxToolCalls.name} requires apiType='responses'. Use .setApiType("responses")""")
     }
     validateToolSetup()
+    validateToolColumnTypes(schema)
     promptToolColumns.foreach { case (_, columnName) => OpenAIToolValidation.requireNewColumn(schema, columnName) }
   }
 
