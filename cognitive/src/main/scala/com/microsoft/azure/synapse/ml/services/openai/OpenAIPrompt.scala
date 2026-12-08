@@ -37,7 +37,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
   with HasErrorCol with HasOutputCol
   with HasURL with HasCustomCogServiceDomain with ConcurrencyParams
   with HasSubscriptionKey with HasAADToken with HasCustomAuthHeader
-  with HasCognitiveServiceInput
+  with HasCognitiveServiceInput with HasOpenAIPromptToolOutput
   with ComplexParamsWritable with SynapseMLLogging with HasGlobalParams {
 
   logClass(FeatureNames.AiServices.OpenAI)
@@ -307,7 +307,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
 
   private val localParamNames = Seq(
     "promptTemplate", "outputCol", "postProcessing", "postProcessingOptions", "dropPrompt", "dropMessages",
-    "systemPrompt", "apiType", "usageCol", "responseIdCol")
+    "systemPrompt", "apiType", "usageCol", "responseIdCol", "toolCallsCol", "responseStructCol")
 
   private val textExtensions = Set("md", "csv", "tsv", "json", "xml")
   private val imageExtensions = Set("jpg", "jpeg", "png", "gif", "webp")
@@ -402,7 +402,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
       result = result.withColumn(getResponseIdCol,
         F.when(responseCol.isNotNull && F.col(storeFlagCol), responseCol.getField("id")))
     }
-    result = result.drop(serviceOutputCol, storeFlagCol)
+    result = addPromptToolColumns(result, serviceOutputCol).drop(storeFlagCol)
     result.select(result.columns.filter(_ != getErrorCol).map(col) :+ col(getErrorCol): _*)
   }
 
@@ -478,12 +478,11 @@ class OpenAIPrompt(override val uid: String) extends Transformer
     validateUsageColSupport(currentApiType)
   }
 
-  private def validatePublicColumnNames(): Unit =
-    OpenAIColumnUtils.validateDistinctColumns(
-      "messagesCol" -> getMessagesCol,
-      "outputCol" -> getOutputCol,
-      "errorCol" -> getErrorCol
-    )
+  private def validatePublicColumnNames(schema: StructType): Unit = {
+    OpenAIColumnUtils.validateDistinctColumns(Seq("messagesCol" -> getMessagesCol, "outputCol" -> getOutputCol,
+      "errorCol" -> getErrorCol) ++ promptToolColumns: _*)
+    validatePromptToolSetup(schema, resolvedApiType)
+  }
 
   private def attachmentsColumn(pathColumnNames: Seq[String]): Column = {
     if (pathColumnNames.nonEmpty) {
@@ -545,7 +544,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
   override def transform(dataset: Dataset[_]): DataFrame = {
     transferGlobalParamsToParamMap()
     validateResponsesApiParams()
-    validatePublicColumnNames()
+    validatePublicColumnNames(dataset.schema)
 
     logTransform[DataFrame]({
       val df = dataset.toDF
@@ -675,7 +674,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
     param.name == store.name && !mayStoreResponses && (getApiType == "chat_completions" || hasAIFoundryModel)
 
   //deployment name can be set by user, it doesn't have to match with model name
-  private def getOpenAIChatService: OpenAIServicesBase with HasTextOutput = {
+  private[openai] def getOpenAIChatService: OpenAIServicesBase with HasTextOutput = {
     val completion: OpenAIServicesBase with HasTextOutput =
       if (hasAIFoundryModel) {
         new AIFoundryChatCompletion()
@@ -765,7 +764,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
   }
 
   private def transformSchemaWithResolvedParams(schema: StructType): StructType = {
-    validatePublicColumnNames()
+    validatePublicColumnNames(schema)
     val outputDataType: DataType = getParser.outputSchema
     val service = getOpenAIChatService
     val inputSchema = schemaWithPromptMessages(schema)
@@ -792,9 +791,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
       resultSchema = OpenAIColumnUtils.replaceOrAppendField(resultSchema, StructField(getResponseIdCol, T.StringType))
     }
 
-    val errorFieldOpt: Option[StructField] = resultSchema.fields.find(_.name == getErrorCol)
-    val fieldsWithoutError: Array[StructField] = resultSchema.fields.filterNot(_.name == getErrorCol)
-    StructType(fieldsWithoutError ++ errorFieldOpt.toSeq)
+    addPromptToolSchema(resultSchema, serviceSchema(service.getOutputCol).dataType, getErrorCol)
   }
 }
 // scalastyle:on number.of.methods

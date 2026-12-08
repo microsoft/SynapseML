@@ -22,6 +22,7 @@ object AnyJsonFormat extends DefaultJsonProtocol {
     new JsonFormat[Any] {
       def write(any: Any): JsValue = any match {
         case v if v == null => JsNull
+        case v: JsValue => v
         case v: Int => v.toJson
         case v: Long => v.toJson
         case v: Short => v.toJson

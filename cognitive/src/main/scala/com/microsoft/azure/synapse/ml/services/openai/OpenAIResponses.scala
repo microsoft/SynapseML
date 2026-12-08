@@ -11,8 +11,9 @@ import com.microsoft.azure.synapse.ml.services.{HasCognitiveServiceInput, HasInt
 import org.apache.http.entity.{AbstractHttpEntity, ContentType, StringEntity}
 import org.apache.spark.injections.UDFUtils
 import org.apache.spark.ml.ComplexParamsReadable
+import org.apache.spark.ml.param.ParamMap
 import org.apache.spark.ml.util._
-import org.apache.spark.sql.{DataFrame, Dataset, Row, functions => F}
+import org.apache.spark.sql.{Column, DataFrame, Dataset, Row, functions => F}
 import org.apache.spark.sql.types._
 import spray.json.DefaultJsonProtocol._
 import spray.json._
@@ -38,7 +39,8 @@ object OpenAIResponseFormat extends Enumeration {
   }
 }
 
-trait HasOpenAITextParamsResponses extends HasOpenAIModelParams with HasOpenAIResponseSchema {
+trait HasOpenAITextParamsResponses extends HasOpenAIModelParams with HasOpenAIResponseSchema
+  with HasOpenAIToolParams with HasResponsesInputParams {
   val responseFormat: ServiceParam[Map[String, Any]] = new ServiceParam[Map[String, Any]](
     this,
     "responseFormat",
@@ -123,18 +125,20 @@ trait HasOpenAITextParamsResponses extends HasOpenAIModelParams with HasOpenAIRe
     responseFormat,
     store,
     previousResponseId
-  )
+  ) ++ toolPayloadParams :+ conversation
 }
 
 class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
   with HasOpenAITextParamsResponses with HasMessagesInput with HasCognitiveServiceInput
   with HasOpenAIFabricHeaders with HasInternalJsonOutputParser with SynapseMLLogging with HasCustomHeaders
-  with HasRAIContentFilter with HasTextOutput {
+  with HasRAIContentFilter with HasTextOutput with HasOpenAIToolCallOutput {
   import OpenAIResponses._
 
   logClass(FeatureNames.AiServices.OpenAI)
 
   def this() = this(Identifiable.randomUID("OpenAIResponses"))
+
+  private[openai] def generatedPythonClass: String = pythonClass()
 
   @transient private lazy val requestBody = new OpenAIRequestBodyCache(OpenAIRequestBody.responses)
 
@@ -163,7 +167,7 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
   override protected[openai] def prepareEntity: Row => Option[AbstractHttpEntity] = {
     r =>
       lazy val optionalParams: Map[String, Any] = getOptionalParams(r)
-      val messages = r.getAs[Seq[Row]](getMessagesCol)
+      val messages = rowValue[Seq[Row]](r, get(messagesCol)).getOrElse(Seq.empty)
       Some(getStringEntity(messages, optionalParams))
   }
 
@@ -174,7 +178,20 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
     val withTokens = resolveMaxTokens(base, "max_output_tokens")
     val withModel = mergeModel(withTokens, r)
     val withText = mergeTextVerbosity(withModel, r)
-    resolveLogProbParams(mergeReasoning(withText, r), responses = true)
+    val withLogProbs = resolveLogProbParams(mergeReasoning(withText, r), responses = true)
+    mergeContinuationInput(mergeToolPayload(withLogProbs, r), r)
+  }
+
+  private def rowValue[T](row: Row, column: Option[String]): Option[T] =
+    column.filter(row.schema.fieldNames.contains(_)).flatMap(name => Option(row.getAs[T](name)))
+
+  /** Stores continuation items under "input"; getStringEntity appends them after encoded messages. */
+  private def mergeContinuationInput(params: Map[String, Any], row: Row): Map[String, Any] = {
+    val inputItems = rowValue[String](row, get(inputItemsCol)).toSeq.flatMap(OpenAIToolUtils.parseInputItems)
+    val functionOutputs = rowValue[CollectionSeq[Row]](row, get(functionCallOutputsCol))
+      .map(outputs => OpenAIToolColumns.toFunctionCallOutputs(outputs.toSeq)).getOrElse(Vector.empty)
+    val continuation: Seq[Any] = inputItems ++ functionOutputs
+    if (continuation.isEmpty) params - "input" else params.updated("input", continuation)
   }
 
   private def mergeModel(params: Map[String, Any], r: Row): Map[String, Any] = {
@@ -217,35 +234,51 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
 
   override val subscriptionKeyHeaderName: String = "api-key"
 
-  override def shouldSkip(row: Row): Boolean =
-    super.shouldSkip(row) || row.get(row.fieldIndex(getMessagesCol)) == null
+  override def shouldSkip(row: Row): Boolean = {
+    // A row is sent when it has messages or continuation input; validation nulls rejected inputs.
+    def absent[T](column: Option[String])(empty: T => Boolean): Boolean =
+      rowValue[T](row, column).forall(empty)
+    super.shouldSkip(row) ||
+      (absent[CollectionSeq[Row]](get(messagesCol))(_.isEmpty) &&
+        absent[String](get(inputItemsCol))(_.trim.isEmpty) &&
+        absent[CollectionSeq[Row]](get(functionCallOutputsCol))(_.isEmpty))
+  }
 
-  override protected def getVectorParamMap: Map[String, String] = super.getVectorParamMap
-    .updated("input", getMessagesCol)
+  override protected def getVectorParamMap: Map[String, String] = super.getVectorParamMap ++
+    get(messagesCol).map("input" -> _) ++ get(inputItemsCol).map("input_items" -> _) ++
+    get(functionCallOutputsCol).map("function_call_outputs" -> _)
 
   override def responseDataType: DataType = OpenAIResponseSchemas.Responses
 
   private def validatePublicColumnNames(): Unit =
-    OpenAIColumnUtils.validateDistinctColumns(
-      "messagesCol" -> getMessagesCol,
+    OpenAIColumnUtils.validateDistinctColumns((get(messagesCol).map("messagesCol" -> _).toSeq ++ Seq(
       "outputCol" -> getOutputCol,
       "errorCol" -> getErrorCol
-    )
+    ) ++ get(toolCallsCol).map("toolCallsCol" -> _)): _*)
 
   override def transform(dataset: Dataset[_]): DataFrame = {
     transferGlobalParamsToParamMap()
     validatePublicColumnNames()
+    validateResponsesSetup(dataset.schema)
+    withToolCalls(transformWithRowValidation(dataset.toDF()), getOutputCol)
+  }
+
+  private def transformMessages(df: DataFrame): DataFrame = {
     logTransform[DataFrame]({
-      val df = dataset.toDF()
       val colsToAvoid = df.schema.fieldNames.toSet ++ Set(getErrorCol, getOutputCol)
       val originalMessagesCol = OpenAIColumnUtils.findUnusedColumnName("originalMessages")(colsToAvoid)
       val validationErrorCol = OpenAIColumnUtils.findUnusedColumnName(
         "responsesMessageValidationError")(colsToAvoid + originalMessagesCol)
       val resolvedMessagesCol = OpenAIColumnUtils.resolvedColumnName(df, getMessagesCol)
       val messagesDataType = df.schema(resolvedMessagesCol).dataType
+      // Continuation rows may carry only function outputs or replay items; shouldSkip handles empty rows.
+      val allowEmptyMessages = hasContinuationInput
 
       val validationErrorUDF = UDFUtils.oldUdf(
-        (messages: CollectionSeq[Row]) => structuredMessageValidationError(messages).map(message =>
+        (messages: CollectionSeq[Row]) => {
+          if (allowEmptyMessages && Option(messages).exists(_.isEmpty)) None
+          else structuredMessageValidationError(messages)
+        }.map(message =>
           Row(message, null) //scalastyle:ignore null
         ).orNull,
         ErrorUtils.ErrorSchema
@@ -259,32 +292,141 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
           F.when(F.col(validationErrorCol).isNotNull, F.lit(null).cast(messagesDataType)) //scalastyle:ignore null
             .otherwise(F.col(originalMessagesCol))
         )
+      // Continuation columns here are the worker's temporary copies; null them too so a row whose
+      // messages fail validation cannot send its continuation items alone.
+      val withoutRejectedContinuation = (get(inputItemsCol) ++ get(functionCallOutputsCol))
+        .foldLeft(validatedMessages) { (frame, column) =>
+          val nullValue = F.lit(null).cast(frame.schema(column).dataType) //scalastyle:ignore null
+          frame.withColumn(column, F.when(F.col(validationErrorCol).isNull, F.col(column)).otherwise(nullValue))
+        }
 
       val validatedWithErrors =
         OpenAIColumnUtils.existingColumnOfType(df, getErrorCol, ErrorUtils.ErrorSchema) match {
           case Some(existingErrorCol) =>
-            validatedMessages.withColumn(
+            withoutRejectedContinuation.withColumn(
               getErrorCol,
               F.coalesce(F.col(existingErrorCol), F.col(validationErrorCol))
             )
           case None =>
-            validatedMessages.withColumn(getErrorCol, F.col(validationErrorCol))
+            withoutRejectedContinuation.withColumn(getErrorCol, F.col(validationErrorCol))
         }
 
       getInternalTransformer(validatedWithErrors.schema).transform(validatedWithErrors)
         .drop(validationErrorCol)
         .withColumn(getMessagesCol, F.col(originalMessagesCol))
         .drop(originalMessagesCol)
-    }, dataset.columns.length)
+    }, df.columns.length)
+  }
+
+  /** Validates row-bound tools and continuation inputs, and skips invalid rows before HTTP execution. */
+  private def transformWithRowValidation(df: DataFrame): DataFrame = {
+    val validationError = continuationValidationErrorColumn
+    if (validationError.isEmpty && isSet(messagesCol)) {
+      transformMessages(df)
+    } else {
+      val reserved = df.columns.toSet ++ Set(getErrorCol, getOutputCol) ++ get(toolCallsCol)
+      val errorCol = OpenAIColumnUtils.findUnusedColumnName("openaiRowValidationError")(reserved)
+      val rowError = validationError.getOrElse(F.lit(null).cast(StringType)) //scalastyle:ignore null
+      var prepared = df.withColumn(errorCol, rowError)
+      var temporaryColumns = Seq(errorCol)
+      val worker = copy(ParamMap.empty).asInstanceOf[OpenAIResponses]
+
+      // The worker reads null instead of an invalid row's inputs, so shouldSkip prevents its request.
+      def shadow(name: String, value: Column, setWorker: String => Unit): Unit = {
+        val shadowName = OpenAIColumnUtils.findUnusedColumnName(name)(prepared.columns.toSet ++ reserved)
+        prepared = prepared.withColumn(shadowName, value)
+        temporaryColumns :+= shadowName
+        setWorker(shadowName)
+      }
+      def validated(column: String): Column = {
+        val resolved = OpenAIColumnUtils.resolvedColumnName(prepared, column)
+        val nullValue = F.lit(null).cast(prepared.schema(resolved).dataType) //scalastyle:ignore null
+        F.when(F.col(errorCol).isNull, F.col(resolved)).otherwise(nullValue)
+      }
+
+      shadow(get(messagesCol).map(_ + "_validated").getOrElse("openaiEmptyMessages"),
+        get(messagesCol).map(validated).getOrElse(F.typedLit(Seq.empty[OpenAIMessage])), worker.setMessagesCol)
+      get(inputItemsCol).foreach(column => shadow(column + "_validated", validated(column), worker.setInputItemsCol))
+      get(functionCallOutputsCol).foreach(column =>
+        shadow(column + "_validated", validated(column), worker.setFunctionCallOutputsCol))
+
+      OpenAIToolValidation.mergeErrors(worker.transformMessages(prepared), getErrorCol, errorCol)
+        .drop(temporaryColumns: _*)
+    }
+  }
+
+  /** Per-row validation for row-bound tool definitions and continuation inputs. */
+  private def continuationValidationErrorColumn: Option[Column] = {
+    val toolErrors = toolValidationErrorColumn
+    if (!hasContinuationInput) {
+      toolErrors
+    } else {
+      val items = get(inputItemsCol).map(F.col).getOrElse(F.lit(null).cast(StringType)) //scalastyle:ignore null
+      val outputs = get(functionCallOutputsCol).map(F.col)
+        .getOrElse(F.lit(null).cast(OpenAIToolColumns.FunctionCallOutputStructType)) //scalastyle:ignore null
+      val validate = F.udf((itemsValue: String, outputRows: Seq[Row]) => OpenAIToolValidation.errorMessage {
+        OpenAIToolUtils.parseInputItems(itemsValue)
+        OpenAIToolColumns.toFunctionCallOutputs(outputRows)
+      })
+      Some(F.coalesce(toolErrors.toSeq :+ validate(items, outputs): _*))
+    }
   }
 
   override def transformSchema(schema: StructType): StructType = {
     validatePublicColumnNames()
-    super.transformSchema(schema)
+    validateResponsesSetup(schema)
+    withToolCallsSchema(super.transformSchema(schema))
+  }
+
+  private def validateResponsesSetup(schema: StructType): Unit = {
+    validateToolSetup()
+    require(isSet(messagesCol) || hasContinuationInput,
+      "Set at least one of messagesCol, inputItemsCol or functionCallOutputsCol")
+    require(!(isSet(conversation) && isSet(previousResponseId)),
+      "conversation and previousResponseId are mutually exclusive")
+    OpenAIColumnUtils.validateDistinctColumns((get(messagesCol).map("messagesCol" -> _).toSeq ++
+      get(inputItemsCol).map("inputItemsCol" -> _) ++
+      get(functionCallOutputsCol).map("functionCallOutputsCol" -> _)): _*)
+    validateContinuation(schema)
+    requireNewToolCallsColumn(schema)
+    strictParallelWarning(get(url).orElse(getDefault(url))).foreach(message => logWarning(message))
+    if (isSet(conversation)) {
+      logWarning("conversation is server-side mutable state; concurrent Spark partitions appending " +
+        "to one conversation are non-deterministic")
+    }
+  }
+
+  private def validateContinuation(schema: StructType): Unit = {
+    val hasStoredContext = isSet(previousResponseId) || isSet(conversation)
+    get(functionCallOutputsCol).foreach { column =>
+      require(hasStoredContext || isSet(inputItemsCol),
+        "functionCallOutputsCol requires previousResponseId, conversation, or inputItemsCol")
+      require(get(tools).orElse(getDefault(tools)).isDefined,
+        "Tools are not carried across turns; resend tools on the continuation transform")
+      val dataType = OpenAIColumnUtils.findField(schema, column).map(_.dataType).getOrElse(
+        throw new IllegalArgumentException(s"Column '$column' was not found in the input DataFrame"))
+      require(OpenAIToolColumns.isFunctionCallOutputType(dataType),
+        s"functionCallOutputsCol must have type ${OpenAIToolColumns.FunctionCallOutputStructType.simpleString}; " +
+          s"got ${dataType.simpleString}")
+      if (isSet(inputItemsCol) && !hasStoredContext) {
+        require(isSet(messagesCol), "stateless replay must resend the originating user message: set messagesCol " +
+          "(or use previousResponseId or conversation instead)")
+      }
+    }
+    if (isSet(inputItemsCol) && !hasStoredContext && get(store).flatMap(_.left.toOption).contains(true)) {
+      logWarning("stateless replay with store=true drops reasoning items without encrypted_content; " +
+        "use store=false or previousResponseId")
+    }
+    if (isSet(previousResponseId) && get(store).flatMap(_.left.toOption).contains(false)) {
+      logWarning("previous_response_id requires the turn that produced it to have been sent with store=true; " +
+        "this stage has store=false")
+    }
   }
 
   private[openai] def getStringEntity(messages: Seq[Row], optionalParams: Map[String, Any]): StringEntity = {
-    val fullPayload = optionalParams.updated("input", requestMessages(messages))
+    val continuation = optionalParams.get("input").collect { case items: CollectionSeq[_] => items.toSeq }
+    val input = requestMessages(Option(messages).getOrElse(Seq.empty)) ++ continuation.getOrElse(Seq.empty)
+    val fullPayload = optionalParams.updated("input", input)
     val encoded = requestBody.encode(fullPayload, get(responseFormat).orElse(getDefault(responseFormat)))
     new StringEntity(encoded, ContentType.APPLICATION_JSON)
   }
@@ -324,7 +466,8 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
         Option(row.getAs[String]("status")).contains("completed") &&
         Option(row.getAs[Seq[Row]]("output")).exists(_.isEmpty)
     }
-    !completedEmpty && lastOutputText(outputRow).isEmpty
+    // A function call is a complete answer even when the response carries no message text.
+    !completedEmpty && !OpenAIToolColumns.hasFunctionCall(outputRow) && lastOutputText(outputRow).isEmpty
   }
 
   override private[openai] def getFilterReason(outputRow: Row): String = {
@@ -338,6 +481,9 @@ class OpenAIResponses(override val uid: String) extends OpenAIServicesBase(uid)
       .find(_.nonEmpty))
       .getOrElse("content_filtered_or_empty")
   }
+
+  override def pyAdditionalMethods: String =
+    super.pyAdditionalMethods + OpenAIToolPythonOverrides.ResponsesColumnMethods
 }
 
 object OpenAIResponses extends ComplexParamsReadable[OpenAIResponses] {
@@ -610,10 +756,11 @@ object OpenAIResponses extends ComplexParamsReadable[OpenAIResponses] {
       }
       .map(_.filter { case (_, value) => value != null })
       .map { m =>
-        // For Responses API, ensure content is an array of parts with type 'input_text'
+        // Responses accepts string content as typed parts; replayed assistant text must be output_text.
         m.get("content") match {
           case Some(s: String) =>
-            m.updated("content", Seq(Map("type" -> "input_text", "text" -> s)))
+            val partType = if (m.get("role").contains("assistant")) "output_text" else "input_text"
+            m.updated("content", Seq(Map("type" -> partType, "text" -> s)))
           case _ => m
         }
       }
