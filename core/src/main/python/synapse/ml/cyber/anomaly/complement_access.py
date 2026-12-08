@@ -75,12 +75,14 @@ class ComplementAccessTransformer(Transformer):
         dataframe which which consists of a sample from the complement set
         """
         complementset_factor = self.complementset_factor
-
-        if complementset_factor == 0:
-            return DataFrameUtils.make_empty(df)
-
         the_partition_key = self.partition_key
         indexed_col_names_arr = self.indexed_col_names_arr
+
+        if complementset_factor == 0:
+            cols = (
+                [] if the_partition_key is None else [the_partition_key]
+            ) + indexed_col_names_arr
+            return DataFrameUtils.make_empty(df.select(*cols))
 
         if the_partition_key is None:
             partition_key = "__dummy_partition_key__"
