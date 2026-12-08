@@ -107,6 +107,53 @@ class TestComplementAccessTransformer(unittest.TestCase):
         )
         assert complement_df.agg(f.max("res").alias("max_res")).first()["max_res"] <= 5
 
+    def test_zero_factor_partitioned_has_normal_output_columns(self):
+        df = self.create_dataframe().withColumn("unrelated", f.lit("extra"))
+
+        try:
+            complement_df = ComplementAccessTransformer(
+                "tenant",
+                ["user", "res"],
+                0,
+            ).transform(df)
+            nonzero_complement_df = ComplementAccessTransformer(
+                "tenant",
+                ["user", "res"],
+                3,
+            ).transform(df)
+
+            self.assertEqual(complement_df.count(), 0)
+            self.assertEqual(complement_df.columns, nonzero_complement_df.columns)
+            self.assertEqual(complement_df.columns, ["tenant", "user", "res"])
+        finally:
+            df.unpersist()
+
+    def test_zero_factor_unpartitioned_has_normal_output_columns(self):
+        df = (
+            self.create_dataframe()
+            .filter(f.col("tenant") == "t1")
+            .drop("tenant")
+            .withColumn("unrelated", f.lit("extra"))
+        )
+
+        try:
+            complement_df = ComplementAccessTransformer(
+                None,
+                ["user", "res"],
+                0,
+            ).transform(df)
+            nonzero_complement_df = ComplementAccessTransformer(
+                None,
+                ["user", "res"],
+                3,
+            ).transform(df)
+
+            self.assertEqual(complement_df.count(), 0)
+            self.assertEqual(complement_df.columns, nonzero_complement_df.columns)
+            self.assertEqual(complement_df.columns, ["user", "res"])
+        finally:
+            df.unpersist()
+
 
 class TestComplementAccessTransformerExplain(ExplainTester):
     def test_explain(self):

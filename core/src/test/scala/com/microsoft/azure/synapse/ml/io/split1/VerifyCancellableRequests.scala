@@ -20,6 +20,13 @@ import scala.concurrent.duration._
 import scala.util.Using
 
 class VerifyCancellableRequests extends TestBase {
+  // HTTPSchema's first use starts Spark SQL, which can take longer than these tests' request timeouts.
+  override def beforeAll(): Unit = {
+    super.beforeAll()
+    HTTPSchema.stringToResponse("warm-up", 200, "OK")
+    ()
+  }
+
   test("bounded retries outside a request scope stop after Spark cancels the first send") {
     val task = new TaskContextTestSupport.ControlledContext(() => ())
     val calls = new AtomicInteger()
@@ -267,7 +274,7 @@ class VerifyCancellableRequests extends TestBase {
           assert(!abortWorker.get().isAlive)
         } finally {
           release.release()
-          results.toVector
+          results.close()
           workers.asScala.foreach { worker =>
             worker.join(5000)
             assert(!worker.isAlive)
