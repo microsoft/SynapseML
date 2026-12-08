@@ -4,6 +4,7 @@
 package com.microsoft.azure.synapse.ml.vw
 
 import com.microsoft.azure.synapse.ml.core.env.{NativeLoader, StreamUtilities}
+import com.microsoft.azure.synapse.ml.core.env.SimulatedArchitecture.withArchitecture
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
 import org.apache.commons.io.IOUtils
 import org.apache.spark.ml.linalg.Vectors
@@ -14,16 +15,6 @@ import java.net.URLClassLoader
 import java.util.jar.{JarEntry, JarOutputStream}
 
 class VowpalWabbitArmNativeSuite extends TestBase {
-  private def withArchitecture(arch: String)(body: => Unit): Unit = {
-    val originalArch = System.getProperty("os.arch")
-    try {
-      System.setProperty("os.arch", arch)
-      body
-    } finally {
-      System.setProperty("os.arch", originalArch)
-    }
-  }
-
   test("ARM native failures remain actionable after JNI initialization fails") {
     for (arch <- Seq("aarch64", "arm64")) {
       withArchitecture(arch) {

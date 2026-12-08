@@ -3,42 +3,53 @@
 
 package com.microsoft.azure.synapse.ml.core.env
 
+import com.microsoft.azure.synapse.ml.core.env.SimulatedArchitecture.withArchitecture
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
 
 class NativeLoaderSuite extends TestBase {
-  private def withPlatform(os: String, arch: String)(body: => Unit): Unit = {
-    val originalOS = System.getProperty("os.name")
-    val originalArch = System.getProperty("os.arch")
-    try {
-      System.setProperty("os.name", os)
-      System.setProperty("os.arch", arch)
-      body
-    } finally {
-      System.setProperty("os.name", originalOS)
-      System.setProperty("os.arch", originalArch)
-    }
-  }
+  private val platforms = Seq("Linux" -> "linux", "Windows 11" -> "windows", "Mac OS X" -> "osx")
 
   test("ARM64 aliases select ARM resources instead of x64 resources") {
-    for (arch <- Seq("aarch64", "arm64", "ARM64"); (os, prefix) <- Seq(
-      "Linux" -> "linux", "Windows" -> "windows", "Mac OS X" -> "osx")) {
-      withPlatform(os, arch) {
-        assert(NativeLoader.getResourcesPath("/native") == s"/native/$prefix/aarch64/")
+    for (arch <- Seq("aarch64", "arm64", "ARM64")) {
+      withArchitecture(arch) {
+        assert(NativeLoader.isArm64)
+        assert(NativeLoader.getResourcesPath("/native").endsWith("/aarch64/"))
       }
+    }
+    for ((os, prefix) <- platforms) {
+      assert(NativeLoader.getResourcesPath("/native", os, true) == s"/native/$prefix/aarch64/")
     }
   }
 
   test("x64 resource paths remain unchanged") {
-    for (arch <- Seq("amd64", "x86_64"); (os, prefix) <- Seq(
-      "Linux" -> "linux", "Windows" -> "windows", "Mac OS X" -> "osx")) {
-      withPlatform(os, arch) {
-        assert(NativeLoader.getResourcesPath("/native") == s"/native/$prefix/x86_64/")
+    for (arch <- Seq("amd64", "x86_64")) {
+      withArchitecture(arch) {
+        assert(!NativeLoader.isArm64)
+        assert(NativeLoader.getResourcesPath("/native").endsWith("/x86_64/"))
       }
+    }
+    for ((os, prefix) <- platforms) {
+      assert(NativeLoader.getResourcesPath("/native", os, false) == s"/native/$prefix/x86_64/")
     }
   }
 
+  test("simulated ARM64 does not change the architecture seen by other threads") {
+    val hostIsArm64 = NativeLoader.isArm64
+    var otherThreadIsArm64 = !hostIsArm64
+    withArchitecture(if (hostIsArm64) "amd64" else "aarch64") {
+      val thread = new Thread(new Runnable {
+        override def run(): Unit = otherThreadIsArm64 = NativeLoader.isArm64
+      })
+      thread.start()
+      thread.join()
+      assert(NativeLoader.isArm64 != hostIsArm64)
+    }
+    assert(otherThreadIsArm64 == hostIsArm64)
+    assert(NativeLoader.isArm64 == hostIsArm64)
+  }
+
   test("missing ARM native reports the component and remediation on repeated calls") {
-    withPlatform("Linux", "aarch64") {
+    withArchitecture("aarch64") {
       val loader = new NativeLoader("/missing-test-native", "Test operator")
       for (_ <- 1 to 2) {
         val error = intercept[UnsupportedOperationException] {
@@ -46,7 +57,7 @@ class NativeLoaderSuite extends TestBase {
         }
         assert(error.getMessage.contains("Test operator is not supported on ARM"))
         assert(error.getMessage.contains("x64 compute"))
-        assert(error.getMessage.contains("linux/aarch64"))
+        assert(error.getMessage.contains("/aarch64/"))
         assert(error.getCause.isInstanceOf[java.io.FileNotFoundException])
         assert(error.getSuppressed.exists {
           case systemError: UnsatisfiedLinkError =>
@@ -58,7 +69,7 @@ class NativeLoaderSuite extends TestBase {
   }
 
   test("missing x64 native retains its existing error type") {
-    withPlatform("Linux", "amd64") {
+    withArchitecture("amd64") {
       intercept[UnsatisfiedLinkError] {
         new NativeLoader("/missing-test-native").loadLibraryByName("synapseml_nonexistent_test_native")
       }
