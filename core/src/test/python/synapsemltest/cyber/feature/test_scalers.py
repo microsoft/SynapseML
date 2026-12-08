@@ -89,6 +89,25 @@ class TestScalers(unittest.TestCase):
         assert new_scores.to_numpy().mean() == 0.0
         assert abs(new_scores.to_numpy().std() - 1.0) < 0.0001
 
+    def check_unpartitioned_standard_scaler_constant_column(self, use_pandas: bool):
+        # stddev_pop of a constant column is 0.0; like the partitioned path, scale to x - mean
+        df = sc.createDataFrame(
+            [("t1", "1", 7.0), ("t1", "2", 7.0)],
+            self.create_sample_dataframe().schema,
+        )
+        ls = StandardScalarScaler(
+            "score", None, "new_score", 1.0, use_pandas=use_pandas
+        )
+        new_scores = [row["new_score"] for row in ls.fit(df).transform(df).collect()]
+
+        assert new_scores == [0.0, 0.0]
+
+    def test_unpartitioned_standard_scaler_constant_column(self):
+        self.check_unpartitioned_standard_scaler_constant_column(use_pandas=False)
+
+    def test_unpartitioned_standard_scaler_constant_column_pandas(self):
+        self.check_unpartitioned_standard_scaler_constant_column(use_pandas=True)
+
     def test_partitioned_standard_scaler(self):
         ls = StandardScalarScaler("score", "tenant", "new_score", 1.0, use_pandas=False)
 
