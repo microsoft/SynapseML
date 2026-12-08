@@ -203,6 +203,7 @@ jobs:
         - BuildAndCacheSbt
         - Style
         - UnitTests
+        - AIPromptRecovery
         - PythonTests
         - BuildDocker
         - ${{ if eq(parameters.testR, true) }}:

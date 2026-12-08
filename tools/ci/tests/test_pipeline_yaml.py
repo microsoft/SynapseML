@@ -1503,6 +1503,7 @@ def test_release_publication_waits_only_for_enabled_optional_test_jobs():
         "BuildAndCacheSbt",
         "Style",
         "UnitTests",
+        "AIPromptRecovery",
         "PythonTests",
         "BuildDocker",
         {"${{ if eq(parameters.testR, true) }}": ["RTests"]},
@@ -1515,6 +1516,16 @@ def test_release_publication_waits_only_for_enabled_optional_test_jobs():
         {"${{ if eq(parameters.testFabricE2E, true) }}": ["FabricE2E"]},
         {"${{ if eq(parameters.testWebsiteSamples, true) }}": ["WebsiteSamplesTests"]},
     ]
+    required_tests = {
+        name
+        for name, job in jobs.items()
+        if any(
+            "parameters." + flag + " }}" in str(job.get("condition", ""))
+            for flag in ("testStyle", "testUnit", "testPython")
+        )
+    }
+    assert required_tests == {"Style", "UnitTests", "AIPromptRecovery", "PythonTests"}
+    assert required_tests <= {name for name in dependencies if isinstance(name, str)}
     assert publish["${{ else }}"]["dependsOn"] == "BuildAndCacheSbt"
     assert "succeeded()" in publish["condition"]
 
