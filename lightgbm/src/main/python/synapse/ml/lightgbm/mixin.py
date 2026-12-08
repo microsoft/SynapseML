@@ -89,4 +89,6 @@ class LightGBMModelMixin:
         else:
             value = True
 
+        self._set(predictDisableShapeCheck=value)
         self._java_obj.setPredictDisableShapeCheck(value)
+        return self
