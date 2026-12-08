@@ -28,6 +28,9 @@ import java.util.Locale;
  * */
 public class NativeLoader implements Serializable {
 
+    // Tests simulate another os.arch on the calling thread instead of changing JVM-wide properties.
+    private static final ThreadLocal<String> architectureOverride = new ThreadLocal<>();
+
     private final String resourcesPath;
     private final String componentName;
     private Boolean extractionDone = false;
@@ -102,8 +105,23 @@ public class NativeLoader implements Serializable {
     }
 
     public static boolean isArm64() {
-        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        String arch = architectureOverride.get();
+        if (arch == null) {
+            arch = System.getProperty("os.arch", "");
+        }
+        arch = arch.toLowerCase(Locale.ROOT);
         return arch.equals("aarch64") || arch.equals("arm64");
+    }
+
+    /** Sets or, when null, clears the calling thread's simulated os.arch and returns the previous value. */
+    static String setArchitectureOverride(String architecture) {
+        String previous = architectureOverride.get();
+        if (architecture == null) {
+            architectureOverride.remove();
+        } else {
+            architectureOverride.set(architecture);
+        }
+        return previous;
     }
 
     public static String getOSPrefix() {
@@ -127,9 +145,13 @@ public class NativeLoader implements Serializable {
     }
 
     static String getResourcesPath(String topLevelResourcesPath) {
+        return getResourcesPath(topLevelResourcesPath, System.getProperty("os.name"), isArm64());
+    }
+
+    static String getResourcesPath(String topLevelResourcesPath, String osName, boolean arm64) {
         String sep = "/";
-        String OS = System.getProperty("os.name").toLowerCase(Locale.ROOT);
-        String architecture = isArm64() ? "aarch64" : "x86_64";
+        String OS = osName.toLowerCase(Locale.ROOT);
+        String architecture = arm64 ? "aarch64" : "x86_64";
         String resourcePrefix = topLevelResourcesPath + sep + "%s" + sep;
         if (OS.contains("linux")) {
             return String.format(resourcePrefix, "linux/" + architecture);
