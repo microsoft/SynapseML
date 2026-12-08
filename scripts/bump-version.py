@@ -7,6 +7,8 @@ SynapseML-specific context. A bare version number like "1.1.0" is NEVER
 blindly replaced — every replacement must be anchored by surrounding text
 that proves it refers to SynapseML (e.g., "synapseml_2.12:1.1.0").
 R archive versions must belong to a complete SynapseML archive name.
+Development build identifiers such as "1.1.0-16-abcdef01-SNAPSHOT" name a
+snapshot rather than a release, so they are never replaced.
 
 Designed for fully unattended automated releases. The script will FAIL
 rather than make an ambiguous replacement.
@@ -188,6 +190,11 @@ EXPECTED_FILES = {
 }
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
+
+# sbt-dynver development versions: <release>-<commits>-<sha>[-<date>-<time>]-SNAPSHOT.
+SNAPSHOT_BUILD_SUFFIX = re.compile(
+    r"[-+][0-9]+-[0-9a-f]{7,40}(?:[-+][0-9]{8}-[0-9]{4})?-SNAPSHOT(?![\w.-])"
+)
 
 
 def _bare_regex(version):
@@ -467,6 +474,8 @@ def analyze(fp, rel, content, old_v, bare_re, self_a, line_a, file_a):
     for m in bare_re.finditer(content):
         ln = content[: m.start()].count("\n") + 1
         lt = lines[ln - 1]
+        if SNAPSHOT_BUILD_SUFFIX.match(content, m.end()):
+            continue
         # A nearby SynapseML reference must not anchor another archive's version.
         if content.startswith(".zip", m.end()):
             if m.span() in archive_versions:

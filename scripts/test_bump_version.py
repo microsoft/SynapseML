@@ -478,6 +478,37 @@ class TestMustNotAnchor:
         assert r.unanchored and not r.matches
 
 
+class TestDevelopmentSnapshots:
+    """Development build identifiers name a snapshot, never the release."""
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            f'docsVersion="{V}-328-9964d523-SNAPSHOT"',
+            f"com.microsoft.azure:synapseml_2.12:{V}-16-abcdef01-SNAPSHOT",
+            f"SynapseML v{V}+3-1234abcd+20261207-1530-SNAPSHOT",
+        ],
+    )
+    def test_snapshot_builds_are_left_unchanged(self, content):
+        r = _analyze(content)
+        assert not r.matches and not r.unanchored
+
+    @pytest.mark.parametrize(
+        "content", [f"build {V}-328-9964d523", f"build {V}-SNAPSHOT"]
+    )
+    def test_incomplete_snapshot_identifiers_still_fail(self, content):
+        r = _analyze(content)
+        assert r.unanchored and not r.matches
+
+    def test_nearby_release_reference_does_not_anchor_the_snapshot(self):
+        content = f'synapseml=={V} docsVersion="{V}-328-9964d523-SNAPSHOT"'
+        r = _analyze(content)
+        assert len(r.matches) == 1 and not r.unanchored
+        assert apply(content, V, "2.0.0", r.matches) == content.replace(
+            f"synapseml=={V}", "synapseml==2.0.0"
+        )
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # 4. Unit Tests — apply()
 # ══════════════════════════════════════════════════════════════════════════════
