@@ -9,8 +9,7 @@ if sys.version >= "3":
 from synapse.ml.io.http._JSONOutputParser import _JSONOutputParser
 from pyspark.ml.common import inherit_doc
 from pyspark import SparkContext
-import json
-from pyspark.sql.types import StructType
+from pyspark.sql.types import _parse_datatype_json_string
 
 
 @inherit_doc
@@ -24,5 +23,5 @@ class JSONOutputParser(_JSONOutputParser):
 
     def getDataType(self):
         jdt = self._java_obj.getDataType()
-        dt = StructType.fromJson(json.loads(jdt.json()))
+        dt = _parse_datatype_json_string(jdt.json())
         return dt
