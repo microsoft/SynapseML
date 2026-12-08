@@ -254,7 +254,7 @@ jobs:
           displayName: 'Build and round-trip release notebook archive'
           condition: and(succeeded(), eq(variables.releaseDbc, 'true'))
           inputs:
-            azureSubscription: 'SynapseML Build'
+            azureSubscription: 'SynapseML OSS Build'
             scriptLocation: inlineScript
             scriptType: bash
             inlineScript: |
@@ -842,7 +842,7 @@ jobs:
         displayName: 'Publish and verify public release notebook archive'
         condition: and(succeeded(), eq(variables.releaseDbc, 'true'))
         inputs:
-          azureSubscription: 'SynapseML Build'
+          azureSubscription: 'SynapseML OSS Build'
           scriptLocation: inlineScript
           scriptType: bash
           inlineScript: |

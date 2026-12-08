@@ -280,8 +280,8 @@ automation configures none of these external prerequisites.
 
 ## Notebook archive publication
 
-Before release, authorize the **SynapseML Build** service connection to create
-and delete its temporary folders in the configured Databricks workspace.
+Before release, authorize the **SynapseML OSS Build** service connection to
+create and delete its temporary folders in the configured Databricks workspace.
 Grant **Storage Blob Data Contributor** on the `mmlspark` account's `dbcs`
 container. Prefer workload identity federation. Jobs use the existing login,
 not storage keys or automatic role assignment; missing access blocks publication.

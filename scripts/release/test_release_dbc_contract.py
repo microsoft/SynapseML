@@ -234,7 +234,7 @@ def test_native_dbc_publication_reuses_the_validated_publish_artifact(pipeline_j
     )
     for step in (build, steps[publish]):
         assert step["task"] == "AzureCLI@2"
-        assert step["inputs"]["azureSubscription"] == "SynapseML Build"
+        assert step["inputs"]["azureSubscription"] == "SynapseML OSS Build"
         assert step["condition"] == "and(succeeded(), eq(variables.releaseDbc, 'true'))"
         assert step["env"]["RELEASE_PLAN_ID"] == "${{ parameters.release_plan_id }}"
         assert (
