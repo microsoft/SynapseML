@@ -39,11 +39,31 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
   private def entityJson(entity: org.apache.http.HttpEntity): JsObject =
     EntityUtils.toString(entity).parseJson.asJsObject
 
-  test("Responses output and toolCallsCol schemas expose function calls") {
-    val output = configured.setToolCallsCol("calls").transformSchema(messagesDf.schema)
+  test("tool calls column is added automatically whenever tools are set") {
+    val defaultSchema = configured.transformSchema(messagesDf.schema)
     assert(DataType.equalsStructurally(
-      output("out").dataType, OpenAIResponseSchemas.Responses, ignoreNullability = true))
-    assert(output("calls").dataType === OpenAIToolColumns.ToolCallStructType)
+      defaultSchema("out").dataType, OpenAIResponseSchemas.Responses, ignoreNullability = true))
+    val transformer = configured
+    assert(transformer.getToolCallsCol === transformer.uid + "_toolCalls")
+    assert(transformer.transformSchema(messagesDf.schema)(transformer.getToolCallsCol).dataType ===
+      OpenAIToolColumns.ToolCallStructType)
+    assert(configured.setToolCallsCol("calls").transformSchema(messagesDf.schema)("calls").dataType ===
+      OpenAIToolColumns.ToolCallStructType)
+    val rowTools = new OpenAIResponses().setMessagesCol("messages").setOutputCol("out")
+      .setToolsCol("row_tools").setToolCallsCol("calls")
+    assert(rowTools.transformSchema(messagesDf.withColumn("row_tools", F.lit("[]")).schema)
+      .fieldNames.contains("calls"))
+
+    val withoutTools = new OpenAIResponses().setMessagesCol("messages").setOutputCol("out").setToolCallsCol("calls")
+    assert(withoutTools.transformSchema(messagesDf.schema).fieldNames.toSet ===
+      Set("messages", "out", withoutTools.getErrorCol))
+
+    // A continuation pass replaces an existing tool-calls column in place.
+    val existing = messagesDf.withColumn("calls", F.lit("old"))
+    val replaced = configured.setToolCallsCol("calls").transformSchema(existing.schema)
+    assert(replaced.fieldNames.count(_ == "calls") === 1)
+    assert(replaced.fieldNames.indexOf("calls") === 1)
+    assert(replaced("calls").dataType === OpenAIToolColumns.ToolCallStructType)
     val item = OpenAIResponseSchemas.Responses("output").dataType.asInstanceOf[ArrayType]
       .elementType.asInstanceOf[StructType]
     Seq("call_id", "name", "arguments", "phase").foreach(name => assert(item.fieldNames.contains(name), name))
@@ -158,12 +178,12 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
     assert(transformer.getToolsCol === "row_tools")
   }
 
-  test("prepareEntity appends replay items and function outputs after messages") {
+  test("prepareEntity appends replay items and tool results after messages") {
     val transformer = new OpenAIResponses()
       .setDeploymentName("gpt-5.1")
       .setMessagesCol("messages")
       .setInputItemsCol("items")
-      .setFunctionCallOutputsCol("outputs")
+      .setToolResultsCol("outputs")
       .setPreviousResponseIdCol("response_id")
       .setTools(ToolTestFixtures.WeatherToolJson)
 
@@ -173,11 +193,11 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
         |{"type":"function_call","id":"fc_1","call_id":"call_a","name":"get_weather",
         |"arguments":"{\"city\":\"Seattle\"}"}]""".stripMargin
     val outputs = Seq(
-      ToolTestFixtures.functionOutput("call_a", """{"tempC":20}""", " completed "))
+      ToolTestFixtures.toolResult("call_a", """{"tempC":20}""", " completed "))
     val row = ToolTestFixtures.dynamicRow(
       ("messages", ToolTestFixtures.MessagesArrayType, messages),
       ("items", StringType, items),
-      ("outputs", OpenAIToolColumns.FunctionCallOutputStructType, outputs),
+      ("outputs", ToolTestFixtures.ToolResultsType, outputs),
       ("response_id", StringType, "resp_1")
     )
 
@@ -196,12 +216,12 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
   test("continuation-only payload assembly never requires messagesCol") {
     val transformer = new OpenAIResponses()
       .setDeploymentName("gpt-5.1")
-      .setFunctionCallOutputsCol("outputs")
+      .setToolResultsCol("outputs")
       .setPreviousResponseIdCol("response_id")
       .setTools(ToolTestFixtures.WeatherToolJson)
-    val outputs = Seq(ToolTestFixtures.functionOutput("call_a", "ok"))
+    val outputs = Seq(ToolTestFixtures.toolResult("call_a", "ok"))
     val row = ToolTestFixtures.dynamicRow(
-      ("outputs", OpenAIToolColumns.FunctionCallOutputStructType, outputs),
+      ("outputs", ToolTestFixtures.ToolResultsType, outputs),
       ("response_id", StringType, "resp_1")
     )
     val input = entityJson(transformer.prepareEntity(row).get)
@@ -211,7 +231,7 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
     assert(!transformer.shouldSkip(row))
 
     val noOutputs = ToolTestFixtures.dynamicRow(
-      ("outputs", OpenAIToolColumns.FunctionCallOutputStructType, Seq.empty[Row]),
+      ("outputs", ToolTestFixtures.ToolResultsType, Seq.empty[Row]),
       ("response_id", StringType, "resp_1"))
     assert(transformer.shouldSkip(noOutputs))
   }
@@ -254,12 +274,16 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
     assert(message.fieldNames === Array("role", "content", "name"))
   }
 
-  test("tool-call responses have null text and are not content-filter errors") {
+  test("output text accompanies tool calls, and tool-call responses are not content-filter errors") {
     val transformer = new OpenAIResponses()
     val text = wrappedResponse(ToolTestFixtures.MixedResponseJson)
       .select(transformer.getOutputMessageText("out").as("text"))
       .collect().head.getAs[String]("text")
-    assert(text == null) //scalastyle:ignore null
+    assert(text === "Working")
+    val toolOnly = wrappedResponse(ToolTestFixtures.ToolCallResponseJson)
+      .select(transformer.getOutputMessageText("out").as("text"))
+      .collect().head.getAs[String]("text")
+    assert(toolOnly == null) //scalastyle:ignore null
 
     val toolRow = responseFrame(ToolTestFixtures.ToolCallResponseJson).collect().head
     assert(!transformer.isContentFiltered(toolRow))
@@ -276,14 +300,16 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
     assert(transformer.getFilterReason(filteredRow) === "content_filter")
   }
 
-  test("toolCallsColumn and replayItemsColumn are structured and deterministic") {
+  test("tool calls use the clean shape and replay items stay deterministic") {
     val callsDf = wrappedResponse(ToolTestFixtures.MixedResponseJson)
-      .select(OpenAIToolColumns.toolCallsColumn("out").as("calls"))
+      .select(OpenAIToolColumns.responsesToolCalls("out").as("calls"))
     val calls = callsDf.collect().head.getAs[Seq[Row]]("calls")
-    assert(calls.size === 1)
-    assert(calls.head === Row("call_a", "fc_1", "function_call", "get_weather",
-      """{"city":"Seattle"}""", "completed", 0))
-    assert(callsDf.schema("calls").dataType === OpenAIToolColumns.ToolCallStructType)
+    assert(calls === Seq(Row("call_a", "get_weather", """{"city":"Seattle"}""")))
+    assert(DataType.equalsStructurally(callsDf.schema("calls").dataType, OpenAIToolColumns.ToolCallStructType,
+      ignoreNullability = true))
+    val textOnly = wrappedResponse(ToolTestFixtures.MessageResponseJson)
+      .select(OpenAIToolColumns.responsesToolCalls("out").as("calls")).collect().head
+    assert(textOnly.isNullAt(0))
 
     val oldSetting = spark.conf.getOption("spark.sql.jsonGenerator.ignoreNullFields")
     try {
@@ -305,13 +331,18 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
         case None => spark.conf.unset("spark.sql.jsonGenerator.ignoreNullFields")
       }
     }
+    val replaySchema = configured.setReplayItemsCol("replay").transformSchema(messagesDf.schema)
+    assert(replaySchema("replay").dataType === StringType)
+    val existingReplay = messagesDf.withColumn("replay", F.lit(1)).schema
+    assert(configured.setReplayItemsCol("replay").transformSchema(existingReplay)
+      .fieldNames.count(_ == "replay") === 1)
   }
 
   test("driver validation rejects invalid continuation and output configurations") {
     val schema = StructType(Seq(
       StructField("messages", ToolTestFixtures.MessagesArrayType),
       StructField("items", StringType),
-      StructField("outputs", OpenAIToolColumns.FunctionCallOutputStructType),
+      StructField("outputs", ToolTestFixtures.ToolResultsType),
       StructField("response_id", StringType)
     ))
     def rejects(transformer: OpenAIResponses, message: String): Unit = {
@@ -323,18 +354,17 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
       "toolChoice requires tools")
     rejects(new OpenAIResponses().setTools(Seq(ToolTestFixtures.WeatherToolMap))
       .setToolChoiceFunction("unknown").setMessagesCol("messages"), "unknown function 'unknown'")
-    rejects(new OpenAIResponses().setFunctionCallOutputsCol("outputs").setTools(ToolTestFixtures.WeatherToolJson),
-      "functionCallOutputsCol requires previousResponseId")
-    rejects(new OpenAIResponses().setFunctionCallOutputsCol("outputs").setPreviousResponseIdCol("response_id"),
+    rejects(new OpenAIResponses().setToolResultsCol("outputs").setTools(ToolTestFixtures.WeatherToolJson),
+      "toolResultsCol requires previousResponseId")
+    rejects(new OpenAIResponses().setToolResultsCol("outputs").setPreviousResponseIdCol("response_id"),
       "Tools are not carried across turns")
-    rejects(new OpenAIResponses().setInputItemsCol("items").setFunctionCallOutputsCol("outputs")
+    rejects(new OpenAIResponses().setInputItemsCol("items").setToolResultsCol("outputs")
       .setTools(ToolTestFixtures.WeatherToolJson), "stateless replay must resend")
     rejects(new OpenAIResponses().setMessagesCol("items").setInputItemsCol("items"),
       "messagesCol 'items' must be different from inputItemsCol 'items'")
     rejects(new OpenAIResponses().setConversation("conv").setPreviousResponseId("resp").setMessagesCol("messages"),
       "mutually exclusive")
     rejects(new OpenAIResponses(), "Set at least one of messagesCol")
-    rejects(configured.setToolCallsCol("Items"), "Column 'Items' already exists")
     rejects(configured.setToolCallsCol("out"), "toolCallsCol 'out'")
     rejects(new OpenAIResponses().setMessagesCol("messages").setInputItemsCol("items").setOutputCol("items"),
       "outputCol 'items' must be different from inputItemsCol 'items'")
@@ -358,9 +388,9 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
     }
   }
 
-  test("continuation schema validation checks field names but ignores order and nullability") {
+  test("tool results accept any output type, optional status and extra fields") {
     def validate(element: StructType): Unit = new OpenAIResponses()
-      .setFunctionCallOutputsCol("outputs")
+      .setToolResultsCol("outputs")
       .setPreviousResponseIdCol("response_id")
       .setTools(ToolTestFixtures.WeatherToolJson)
       .transformSchema(StructType(Seq(
@@ -371,15 +401,34 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
       StructField("status", StringType),
       StructField("output", StringType),
       StructField("call_id", StringType))))
-    Seq(
-      Seq("id", "output", "status"),
-      Seq("call_id", "output")
-    ).foreach { names =>
+    validate(StructType(Seq(
+      StructField("call_id", StringType),
+      StructField("name", StringType),
+      StructField("output", new StructType().add("temperatureC", IntegerType)))))
+    validate(StructType(Seq(StructField("call_id", StringType), StructField("output", DoubleType))))
+    Seq(Seq("id", "output", "status"), Seq("call_id", "status")).foreach { names =>
       val error = intercept[IllegalArgumentException] {
         validate(StructType(names.map(StructField(_, StringType))))
       }
-      assert(error.getMessage.contains("functionCallOutputsCol must have type"))
+      assert(error.getMessage.contains("toolResultsCol must be an array of structs with call_id and output"))
     }
+
+    val results = Seq(
+      (Seq(("call_a", Map("temperatureC" -> 20), "get_weather")), 7.5, Seq(1, 2))
+    ).toDF("struct_results", "number", "list")
+      .select(
+        F.transform(F.col("struct_results"), r => F.struct(r.getField("_1").as("call_id"),
+          r.getField("_2").as("output"), r.getField("_3").as("name"))).as("map_results"),
+        F.array(F.struct(F.lit("call_b").as("call_id"), F.col("number").as("output"))).as("number_results"),
+        F.array(F.struct(F.lit("call_c").as("call_id"), F.col("list").as("output"),
+          F.lit(" done ").as("status"))).as("list_results"))
+    def normalized(column: String): Seq[Row] = results.select(OpenAIToolColumns.normalizedToolResults(
+      F.col(column), OpenAIToolColumns.toolResultsElement("toolResultsCol", results.schema(column).dataType))
+      .as("r")).collect().head.getAs[Seq[Row]]("r")
+    assert(normalized("map_results") === Seq(Row("call_a", """{"temperatureC":20}""", null))) //scalastyle:ignore null
+    assert(normalized("number_results") === Seq(Row("call_b", "7.5", null))) //scalastyle:ignore null
+    assert(normalized("list_results") === Seq(Row("call_c", "[1,2]", " done ")))
+    assert(OpenAIToolColumns.toFunctionCallOutputs(normalized("list_results")).head("status") === "done")
   }
 
   test("Azure and continuation compatibility checks warn without failing") {
@@ -387,7 +436,7 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
       StructField("messages", ToolTestFixtures.MessagesArrayType),
       StructField("response_id", StringType),
       StructField("items", StringType),
-      StructField("outputs", OpenAIToolColumns.FunctionCallOutputStructType)
+      StructField("outputs", ToolTestFixtures.ToolResultsType)
     ))
     new OpenAIResponses()
       .setUrl("https://example.openai.azure.com/")
@@ -402,7 +451,7 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
     new OpenAIResponses()
       .setMessagesCol("messages")
       .setInputItemsCol("items")
-      .setFunctionCallOutputsCol("outputs")
+      .setToolResultsCol("outputs")
       .setTools(ToolTestFixtures.WeatherToolJson)
       .setStore(true)
       .transformSchema(schema)
@@ -422,6 +471,8 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
       .setMaxToolCalls(2)
       .setConversation("conv_1")
       .setToolCallsCol("calls")
+      .setToolResultsCol("results")
+      .setReplayItemsCol("replay")
     val path = tmpDir.resolve("responses-tools").toString
     transformer.write.overwrite().save(path)
     val loaded = OpenAIResponses.load(path)
@@ -433,6 +484,8 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
     assert(loaded.getMaxToolCalls === 2)
     assert(loaded.getConversation === "conv_1")
     assert(loaded.getToolCallsCol === "calls")
+    assert(loaded.getToolResultsCol === "results")
+    assert(loaded.getReplayItemsCol === "replay")
 
     val empty = new OpenAIResponses()
     assert(empty.sharedTextParams.forall(_ != null))
@@ -442,7 +495,7 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
     assert(!names.contains("toolChoice"))
   }
 
-  test("generated Python exposes ergonomic tool and continuation methods") {
+  test("generated Python exposes the tool setters without column helpers") {
     val generated = new OpenAIResponses().generatedPythonClass
     Seq(
       "def setTools(",
@@ -452,18 +505,18 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
       "def setMaxToolCalls(",
       "def setConversation(",
       "def setInputItemsCol(",
-      "def setFunctionCallOutputsCol(",
+      "def setToolResultsCol(",
+      "def setReplayItemsCol(",
       "def setToolCallsCol(",
       "def addFunctionTool(",
-      "def getToolsAsList(",
-      "def replayItemsColumn("
+      "def getToolsAsList("
     ).foreach(method => assert(generated.contains(method), method))
+    Seq("def toolCallsColumn(", "def replayItemsColumn(", "def setFunctionCallOutputsCol(",
+      "_resolveToolResponseStructCol").foreach(removed => assert(!generated.contains(removed), removed))
     assert(generated.contains("""value = self._openai_tool_json(value, "tools")"""))
     assert(generated.contains("""value = self._openai_tool_json(value, "toolChoice")"""))
     assert(generated.contains("mode = self._java_obj.getToolsParamMode()"))
     assert(generated.contains("return self.setTools(tools)"))
-    assert(generated.contains(
-      "self._java_obj.toolCallsColumn(outputCol or self.getOutputCol())"))
   }
 
   override def testObjects(): Seq[TestObject[OpenAIResponses]] =

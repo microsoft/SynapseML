@@ -163,23 +163,18 @@ class OpenAIChatCompletion(override val uid: String) extends OpenAIServicesBase(
 
   override def responseDataType: DataType = OpenAIResponseSchemas.Chat
 
-  override def toolCallsColumn(structColName: String): Column =
-    OpenAIToolColumns.chatToolCallsColumn(structColName)
-
-  override def replayItemsColumn(structColName: String): Column =
-    throw new UnsupportedOperationException("replayItemsColumn is only available on OpenAIResponses")
+  override protected def toolCallsExpr(outputCol: String): Column = OpenAIToolColumns.chatToolCalls(outputCol)
 
   private def validatePublicColumnNames(): Unit =
     OpenAIColumnUtils.validateDistinctColumns(Seq(
       "messagesCol" -> getMessagesCol,
       "outputCol" -> getOutputCol,
       "errorCol" -> getErrorCol
-    ) ++ get(toolCallsCol).map("toolCallsCol" -> _): _*)
+    ) ++ toolCallsOutput.map("toolCallsCol" -> _): _*)
 
   private def validateChatToolSetup(schema: StructType): Unit = {
     validateToolSetup()
     validateToolColumnTypes(schema)
-    requireNewToolCallsColumn(schema)
     strictParallelWarning(get(url).orElse(getDefault(url))).foreach(message => logWarning(message))
   }
 
@@ -192,7 +187,7 @@ class OpenAIChatCompletion(override val uid: String) extends OpenAIServicesBase(
       case None => transformMessages(df)
       case Some(validationError) =>
         // Null an invalid row's messages so shouldSkip prevents its request, then report the row error.
-        val reserved = df.columns.toSet ++ Set(getErrorCol, getOutputCol) ++ get(toolCallsCol)
+        val reserved = df.columns.toSet ++ Set(getErrorCol, getOutputCol) ++ toolCallsOutput
         val errorCol = OpenAIColumnUtils.findUnusedColumnName("openaiToolValidationError")(reserved)
         val validatedCol = OpenAIColumnUtils.findUnusedColumnName(getMessagesCol + "_validated")(reserved + errorCol)
         val originalMessages = OpenAIColumnUtils.resolvedColumnName(df, getMessagesCol)
@@ -286,9 +281,6 @@ class OpenAIChatCompletion(override val uid: String) extends OpenAIServicesBase(
     val result = ChatModelResponse.makeFromRowConverter(outputRow)
     result.choices.head.finish_reason
   }
-
-  override def pyAdditionalMethods: String =
-    super.pyAdditionalMethods + OpenAIToolPythonOverrides.ChatColumnMethods
 }
 
 object OpenAIChatCompletion extends ComplexParamsReadable[OpenAIChatCompletion] {
@@ -572,11 +564,35 @@ object OpenAIChatCompletion extends ComplexParamsReadable[OpenAIChatCompletion] 
         throw new IllegalArgumentException(s"messages[$messageIndex] must be an object")
       }
       validatedRole(message, messageIndex)
+      encodedMessageContent(message, messageIndex)
+      validateToolMessageFields(message, messageIndex)
+    }
+  }
+
+  private def validateToolMessageFields(message: Row, messageIndex: Int): Unit =
+    try toolMessageFields(message) catch {
+      case e: IllegalArgumentException =>
+        throw new IllegalArgumentException(s"messages[$messageIndex] has invalid tool fields: ${e.getMessage}")
+    }
+
+  /** An assistant message that carries tool_calls may omit its content. */
+  private def isToolCallWithoutContent(message: Row): Boolean = {
+    val fields = message.schema.fieldNames
+    val calls = fields.indexOf("tool_calls")
+    val content = fields.indexOf("content")
+    calls >= 0 && !message.isNullAt(calls) && (content < 0 || message.isNullAt(content))
+  }
+
+  private def encodedMessageContent(message: Row, messageIndex: Int): Any = {
+    if (isToolCallWithoutContent(message)) {
+      null // scalastyle:ignore null
+    } else {
       val (fieldIndex, dataType) = contentField(message, messageIndex)
       dataType match {
-        case StringType => validatedStringContent(message, messageIndex, fieldIndex)
+        case StringType =>
+          validatedStringContent(message, messageIndex, fieldIndex)
         case ArrayType(elementType: StructType, _) =>
-          contentItems(message.get(fieldIndex), messageIndex).zipWithIndex.foreach {
+          contentItems(message.get(fieldIndex), messageIndex).zipWithIndex.map {
             case (part, partIndex) =>
               encodedContentPart(part, elementType, messageIndex, partIndex)
           }
@@ -588,33 +604,6 @@ object OpenAIChatCompletion extends ComplexParamsReadable[OpenAIChatCompletion] 
         case other =>
           throw new IllegalArgumentException(s"Unsupported content type: ${other.typeName}")
       }
-      validateToolMessageFields(message, messageIndex)
-    }
-  }
-
-  private def validateToolMessageFields(message: Row, messageIndex: Int): Unit =
-    try toolMessageFields(message) catch {
-      case e: IllegalArgumentException =>
-        throw new IllegalArgumentException(s"messages[$messageIndex] has invalid tool fields: ${e.getMessage}")
-    }
-
-  private def encodedMessageContent(message: Row, messageIndex: Int): Any = {
-    val (fieldIndex, dataType) = contentField(message, messageIndex)
-    dataType match {
-      case StringType =>
-        validatedStringContent(message, messageIndex, fieldIndex)
-      case ArrayType(elementType: StructType, _) =>
-        contentItems(message.get(fieldIndex), messageIndex).zipWithIndex.map {
-          case (part, partIndex) =>
-            encodedContentPart(part, elementType, messageIndex, partIndex)
-        }
-      case ArrayType(_: MapType, _) =>
-        encodedMapBackedContent(message.get(fieldIndex), messageIndex)
-      case ArrayType(other, _) =>
-        throw new IllegalArgumentException(
-          s"Unsupported content part type: ${other.typeName}. Expected struct or map")
-      case other =>
-        throw new IllegalArgumentException(s"Unsupported content type: ${other.typeName}")
     }
   }
 

@@ -26,7 +26,54 @@ class OpenAIToolsLiveSuite extends Flaky with OpenAIAPIKey {
       testFun
     }
 
-  test("Responses performs a real function call and stored continuation") {
+  private def weatherPrompt(apiType: String): OpenAIPrompt = {
+    val prompt = new OpenAIPrompt()
+      .setSubscriptionKey(openAIAPIKey)
+      .setCustomServiceName(openAIServiceName)
+      .setDeploymentName(toolsDeployment)
+      .setApiType(apiType)
+      .setPromptTemplate("{note} What is the weather in {city}? Call get_weather unless the note answers it.")
+      .setTools(ToolTestFixtures.WeatherToolJson)
+      .setParallelToolCalls(false)
+      .setToolCallsCol("tool_calls")
+      .setOutputCol("answer")
+    // Reasoning deployments accept Chat Completions function tools only with reasoning_effort=none.
+    if (apiType == "responses") prompt.setResponseIdCol("response_id") else prompt.setReasoningEffort("none")
+  }
+
+  private def roundTripInOneStage(apiType: String): Unit = {
+    val prompt = weatherPrompt(apiType)
+    val cities = Seq(("Seattle", ""), ("Boston", "Note: it is 24 C and sunny in Boston right now."))
+      .toDF("city", "note")
+    val asked = prompt.transform(cities).cache()
+    val first = asked.collect().map(row => row.getAs[String]("city") -> row).toMap
+    first.values.foreach(row => assert(row.getAs[Row](prompt.getErrorCol) == null, row)) //scalastyle:ignore null
+    val seattleCalls = first("Seattle").getAs[Seq[Row]]("tool_calls")
+    assert(seattleCalls.map(_.getAs[String]("name")).contains("get_weather"), first("Seattle"))
+    assert(SprayJsonParser(seattleCalls.head.getAs[String]("arguments")).asJsObject.fields.contains("city"))
+
+    val results = asked.withColumn("tool_results", F.transform(F.col("tool_calls"), call => F.struct(
+      call.getField("call_id").as("call_id"),
+      F.struct(F.lit(20).as("temperatureC"), F.lit("sunny").as("conditions")).as("output"))))
+    if (apiType == "responses") prompt.setPreviousResponseIdCol("response_id")
+    val answered = prompt.setToolResultsCol("tool_results").transform(results).collect()
+    answered.foreach { row =>
+      assert(row.getAs[Row](prompt.getErrorCol) == null, row) //scalastyle:ignore null
+      assert(Option(row.getAs[String]("answer")).exists(_.nonEmpty), row)
+    }
+    assert(answered.find(_.getAs[String]("city") == "Seattle").get.getAs[String]("answer").contains("20"))
+    asked.unpersist()
+  }
+
+  test("OpenAIPrompt completes a real Responses tool round trip in one stage") {
+    roundTripInOneStage("responses")
+  }
+
+  test("OpenAIPrompt completes a real Chat Completions tool round trip in one stage") {
+    roundTripInOneStage("chat_completions")
+  }
+
+  test("OpenAIResponses continues a stored response with tool results") {
     val turn1 = new OpenAIResponses()
       .setSubscriptionKey(openAIAPIKey)
       .setCustomServiceName(openAIServiceName)
@@ -35,40 +82,36 @@ class OpenAIToolsLiveSuite extends Flaky with OpenAIAPIKey {
       .setTools(ToolTestFixtures.WeatherToolJson)
       .setToolChoice("required")
       .setStore(true)
-      .setToolCallsCol("tool_calls")
       .setOutputCol("response")
 
     val asked = turn1.transform(Seq(
       Seq(OpenAIMessage("user", "What is the weather in Seattle?"))
-    ).toDF("messages")).persist()
-    asked.count()
-    val first = asked.collect().head
-    val call = first.getAs[Seq[Row]]("tool_calls").head
+    ).toDF("messages")).cache()
+    val call = asked.collect().head.getAs[Seq[Row]](turn1.getToolCallsCol).head
     assert(call.getAs[String]("name") === "get_weather")
 
     val results = asked.select(
       F.col("response.id").as("response_id"),
-      F.array(F.struct(
-        F.col("tool_calls").getItem(0).getField("call_id").as("call_id"),
+      F.transform(F.col(turn1.getToolCallsCol), call => F.struct(
+        call.getField("call_id").as("call_id"),
         F.lit("""{"tempC":20}""").as("output"),
-        F.lit("completed").as("status")
-      )).as("tool_results")
-    )
+        F.lit("completed").as("status"))).as("tool_results"))
     val turn2 = new OpenAIResponses()
       .setSubscriptionKey(openAIAPIKey)
       .setCustomServiceName(openAIServiceName)
       .setDeploymentName(toolsDeployment)
-      .setFunctionCallOutputsCol("tool_results")
+      .setToolResultsCol("tool_results")
       .setPreviousResponseIdCol("response_id")
       .setTools(ToolTestFixtures.WeatherToolJson)
       .setOutputCol("response2")
     val answer = turn2.transform(results)
       .select(turn2.getOutputMessageText("response2").as("text"))
       .collect().head.getString(0)
-    assert(answer.nonEmpty)
+    assert(answer.contains("20"))
+    asked.unpersist()
   }
 
-  test("Chat Completions performs a real function call and tool result continuation") {
+  test("OpenAIChatCompletion continues a conversation that carries tool calls and results") {
     val systemMessage = OpenAIChatMessage(
       "system",
       content = Some("Treat tool results as authoritative and report their exact values."))
@@ -82,37 +125,28 @@ class OpenAIToolsLiveSuite extends Flaky with OpenAIAPIKey {
       .setMessagesCol("messages")
       .setTools(ToolTestFixtures.WeatherToolJson)
       .setToolChoiceFunction("get_weather")
-      .setToolCallsCol("tool_calls")
       .setMaxCompletionTokens(500)
-      // Reasoning deployments accept Chat Completions function tools only with reasoning_effort=none.
       .setReasoningEffort("none")
       .setOutputCol("response")
 
     val first = turn1.transform(Seq(Seq(systemMessage, userMessage)).toDF("messages")).collect().head
     assert(first.getAs[Row](turn1.getErrorCol) == null) //scalastyle:ignore null
-    val call = first.getAs[Seq[Row]]("tool_calls").head
+    val call = first.getAs[Seq[Row]](turn1.getToolCallsCol).head
     val callId = call.getAs[String]("call_id")
     val name = call.getAs[String]("name")
     val arguments = call.getAs[String]("arguments")
     assert(name === "get_weather")
-    assert(SprayJsonParser(arguments).asJsObject.fields.contains("city"))
 
     val continuation = Seq(
       systemMessage,
       userMessage,
       OpenAIChatMessage(
         "assistant",
-        tool_calls = Some(Seq(
-          OpenAIChatToolCall(
-            callId,
-            OpenAIChatFunctionCall(name, arguments))))),
+        tool_calls = Some(Seq(OpenAIChatToolCall(callId, OpenAIChatFunctionCall(name, arguments))))),
       OpenAIChatMessage(
         "tool",
         content = Some("""{"city":"Seattle","temperatureC":20,"conditions":"sunny"}"""),
-        tool_call_id = Some(callId)),
-      OpenAIChatMessage(
-        "user",
-        content = Some("State the exact Celsius temperature returned by the tool result above."))
+        tool_call_id = Some(callId))
     )
     val turn2 = new OpenAIChatCompletion()
       .setSubscriptionKey(openAIAPIKey)
@@ -131,22 +165,5 @@ class OpenAIToolsLiveSuite extends Flaky with OpenAIAPIKey {
       .collect().head
     assert(completed.getAs[Row]("error") == null) //scalastyle:ignore null
     assert(completed.getAs[String]("text").contains("20"))
-  }
-
-  test("OpenAIPrompt exposes structured calls from a real Responses request") {
-    val prompt = new OpenAIPrompt()
-      .setSubscriptionKey(openAIAPIKey)
-      .setCustomServiceName(openAIServiceName)
-      .setDeploymentName(toolsDeployment)
-      .setApiType("responses")
-      .setPromptTemplate("What is the weather in {city}?")
-      .setTools(ToolTestFixtures.WeatherToolJson)
-      .setToolChoice("required")
-      .setToolCallsCol("tool_calls")
-      .setResponseStructCol("response_struct")
-    val row = prompt.transform(Seq("Seattle").toDF("city")).collect().head
-    assert(row.getAs[Seq[Row]]("tool_calls").nonEmpty)
-    assert(row.getAs[Row]("response_struct").getAs[String]("id").startsWith("resp_"))
-    assert(row.getAs[Row](prompt.getErrorCol) == null) //scalastyle:ignore null
   }
 }

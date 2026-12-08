@@ -4,6 +4,7 @@
 package com.microsoft.azure.synapse.ml.services.openai
 
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
+import org.apache.spark.sql.Row
 import org.apache.spark.sql.types.StructType
 import spray.json._
 
@@ -224,10 +225,10 @@ class OpenAIToolUtilsSuite extends TestBase {
     }
   }
 
-  test("function call output rows preserve order and omit null status") {
+  test("tool result rows preserve order and omit null status") {
     val outputs = Seq(
-      ToolTestFixtures.functionOutput("call_a", """{"tempC":20}""", "completed"),
-      ToolTestFixtures.functionOutput("call_b", "plain text")
+      ToolTestFixtures.toolResult("call_a", """{"tempC":20}""", "completed"),
+      ToolTestFixtures.toolResult("call_b", "plain text")
     )
     val items = OpenAIToolColumns.toFunctionCallOutputs(outputs)
     assert(items.map(_("call_id")) === Seq("call_a", "call_b"))
@@ -236,36 +237,25 @@ class OpenAIToolUtilsSuite extends TestBase {
     assert(!items(1).contains("status"))
 
     assert(OpenAIToolColumns.toFunctionCallOutputs(null).isEmpty) //scalastyle:ignore null
-    assertThrows[IllegalArgumentException] {
-      OpenAIToolColumns.toFunctionCallOutputs(
-        Seq(ToolTestFixtures.functionOutput("call_a", "a"), null)) //scalastyle:ignore null
-    }
-    assertThrows[IllegalArgumentException] {
-      OpenAIToolColumns.toFunctionCallOutputs(Seq(
-        ToolTestFixtures.functionOutput("call_a", "a"),
-        ToolTestFixtures.functionOutput("call_a", "b")
-      ))
-    }
-    assertThrows[IllegalArgumentException] {
-      OpenAIToolColumns.toFunctionCallOutputs(
-        Seq(ToolTestFixtures.functionOutput(" ", "a")))
+    val nullOutput = ToolTestFixtures.toolResult("call_a", null) //scalastyle:ignore null
+    val nullResult: Row = null //scalastyle:ignore null
+    Seq(
+      Seq(ToolTestFixtures.toolResult("call_a", "a"), nullResult) -> "tool result 1 must not be null",
+      Seq(ToolTestFixtures.toolResult("call_a", "a"), ToolTestFixtures.toolResult("call_a", "b")) ->
+        "tool result call_id values must be unique",
+      Seq(ToolTestFixtures.toolResult(" ", "a")) -> "tool result 0 needs a non-blank call_id",
+      Seq(nullOutput) -> "tool result 0 needs a non-null output"
+    ).foreach { case (results, message) =>
+      val error = intercept[IllegalArgumentException](OpenAIToolColumns.toFunctionCallOutputs(results))
+      assert(error.getMessage.contains(message), error.getMessage)
     }
   }
 
-  test("tool call and continuation schemas match the public contract") {
-    val toolElement = OpenAIToolColumns.ToolCallStructType.elementType
-      .asInstanceOf[StructType]
-    assert(toolElement.fieldNames ===
-      Array("call_id", "item_id", "type", "name", "arguments", "status", "index"))
-    assert(!toolElement("index").nullable)
+  test("tool call shape is the clean public contract") {
+    val toolElement = OpenAIToolColumns.ToolCallStructType.elementType.asInstanceOf[StructType]
+    assert(toolElement.fieldNames === Array("call_id", "name", "arguments"))
     assert(!OpenAIToolColumns.ToolCallStructType.containsNull)
-
-    val outputElement = OpenAIToolColumns.FunctionCallOutputStructType.elementType
-      .asInstanceOf[StructType]
-    assert(outputElement.fieldNames === Array("call_id", "output", "status"))
-    assert(!OpenAIToolColumns.FunctionCallOutputStructType.containsNull)
-    assert(!outputElement("call_id").nullable)
-    assert(!outputElement("output").nullable)
-    assert(outputElement("status").nullable)
+    val resultElement = OpenAIToolColumns.ToolResultStructType.elementType.asInstanceOf[StructType]
+    assert(resultElement.fieldNames === Array("call_id", "output", "status"))
   }
 }

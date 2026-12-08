@@ -8,42 +8,63 @@ import org.apache.spark.sql.types._
 
 import scala.collection.immutable.ListMap
 
-/** Spark-facing adapters for OpenAI tool calls and Responses continuations. */
-object OpenAIToolColumns {
+/** Spark-facing adapters for OpenAI tool calls and tool results. */
+private[openai] object OpenAIToolColumns {
+  val CustomType = "custom"
+
+  /** Tool calls in the shape shared by every OpenAI stage. */
   val ToolCallStructType: ArrayType = ArrayType(
     StructType(Seq(
       StructField("call_id", StringType),
-      StructField("item_id", StringType),
-      StructField("type", StringType),
       StructField("name", StringType),
-      StructField("arguments", StringType),
-      StructField("status", StringType),
-      StructField("index", IntegerType, nullable = false)
+      StructField("arguments", StringType)
     )),
     containsNull = false
   )
 
-  val FunctionCallOutputStructType: ArrayType = ArrayType(
+  /** Tool results after normalization: output and status are strings. */
+  val ToolResultStructType: ArrayType = ArrayType(
     StructType(Seq(
-      StructField("call_id", StringType, nullable = false),
-      StructField("output", StringType, nullable = false),
+      StructField("call_id", StringType),
+      StructField("output", StringType),
       StructField("status", StringType)
     )),
-    containsNull = false
+    containsNull = true
   )
 
   private[openai] val ReplayJsonOptions: Map[String, String] =
     Map("ignoreNullFields" -> "true")
 
-  private def fieldTypes(struct: StructType): Map[String, DataType] =
-    struct.fields.map(field => field.name -> field.dataType).toMap
-
-  /** True for arrays of call_id/output/status string structs, ignoring field order and nullability. */
-  private[openai] def isFunctionCallOutputType(dataType: DataType): Boolean = dataType match {
-    case ArrayType(element: StructType, _) =>
-      fieldTypes(element) == fieldTypes(FunctionCallOutputStructType.elementType.asInstanceOf[StructType])
-    case _ => false
+  /** Element type of a tool results column: structs with call_id and output; other fields are ignored. */
+  def toolResultsElement(paramName: String, dataType: DataType): StructType = dataType match {
+    case ArrayType(element: StructType, _) if Seq("call_id", "output").forall(element.fieldNames.contains) =>
+      element
+    case other =>
+      throw new IllegalArgumentException(
+        s"$paramName must be an array of structs with call_id and output fields; got ${other.simpleString}")
   }
+
+  private def asString(value: Column, dataType: DataType): Column = dataType match {
+    case StringType => value
+    case _: StructType | _: MapType | _: ArrayType => F.to_json(value)
+    case _ => value.cast(StringType)
+  }
+
+  /** Converts tool results to [[ToolResultStructType]]; struct, map and array outputs become JSON. */
+  def normalizedToolResults(results: Column, element: StructType): Column = {
+    val status = if (element.fieldNames.contains("status")) {
+      (result: Column) => result.getField("status").cast(StringType)
+    } else {
+      (_: Column) => F.lit(null).cast(StringType) //scalastyle:ignore null
+    }
+    F.transform(results, result => F.when(result.isNotNull, F.struct(
+      asString(result.getField("call_id"), element("call_id").dataType).as("call_id"),
+      asString(result.getField("output"), element("output").dataType).as("output"),
+      status(result).as("status"))))
+  }
+
+  /** True when the row has at least one tool result. */
+  def hasToolResults(results: Column): Column = F.coalesce(F.size(results) > 0, F.lit(false))
 
   private def optionalField[T](row: Row, name: String): Option[T] =
     Option(row).filter(_.schema.fieldNames.contains(name)).flatMap(value => Option(value.getAs[T](name)))
@@ -58,19 +79,16 @@ object OpenAIToolColumns {
       .flatMap(optionalField[scala.collection.Seq[Row]](_, "tool_calls"))
       .exists(_.nonEmpty)
 
-  def toFunctionCallOutputs(outputs: Seq[Row]): Vector[Map[String, Any]] = {
-    val items = Option(outputs).getOrElse(Seq.empty).zipWithIndex.map { case (row, index) =>
+  /** Validates normalized tool results and returns them as Responses function_call_output items. */
+  def toFunctionCallOutputs(results: Seq[Row]): Vector[Map[String, Any]] = {
+    val items = Option(results).getOrElse(Seq.empty).zipWithIndex.map { case (row, index) =>
       val item = Option(row).getOrElse {
-        throw new IllegalArgumentException(
-          s"function_call_output $index: must not be null")
+        throw new IllegalArgumentException(s"tool result $index must not be null")
       }
       val callId = Option(item.getAs[String]("call_id")).map(_.trim).getOrElse("")
-      require(
-        callId.nonEmpty,
-        s"function_call_output $index: call_id must be non-blank and unique")
+      require(callId.nonEmpty, s"tool result $index needs a non-blank call_id")
       val output = Option(item.getAs[String]("output")).getOrElse {
-        throw new IllegalArgumentException(
-          s"function_call_output $index: output must not be null")
+        throw new IllegalArgumentException(s"tool result $index needs a non-null output")
       }
       val status = Option(item.getAs[String]("status")).map(_.trim).filter(_.nonEmpty)
       ListMap[String, Any](
@@ -80,51 +98,36 @@ object OpenAIToolColumns {
       ) ++ status.map("status" -> _)
     }.toVector
     val callIds = items.map(_("call_id"))
-    require(
-      callIds.distinct.size == callIds.size,
-      "function_call_output call_id values must be unique")
+    require(callIds.distinct.size == callIds.size, "tool result call_id values must be unique")
     items
   }
 
-  def toolCallsColumn(structColName: String): Column = {
-    val items = F.col(structColName).getField("output")
+  private def nonEmptyOrNull(calls: Column): Column = F.when(F.size(calls) > 0, calls)
+
+  /** Function calls from a Responses output struct, or null when the model answered without one. */
+  def responsesToolCalls(structColName: String): Column = {
     val calls = F.filter(
-      items,
+      F.col(structColName).getField("output"),
       item => item.getField("type") === OpenAIToolUtils.FunctionCallItemType)
-    F.transform(calls, (item, index) => F.struct(
+    nonEmptyOrNull(F.transform(calls, item => F.struct(
       item.getField("call_id").as("call_id"),
-      item.getField("id").as("item_id"),
-      item.getField("type").as("type"),
       item.getField("name").as("name"),
-      item.getField("arguments").as("arguments"),
-      item.getField("status").as("status"),
-      index.cast(IntegerType).as("index")
-    ))
+      item.getField("arguments").as("arguments"))))
   }
 
-  def chatToolCallsColumn(structColName: String): Column = {
-    val calls = F.element_at(
-      F.col(structColName).getField("choices"),
-      1
-    ).getField("message").getField("tool_calls")
-    val nullString = F.lit(null).cast(StringType) //scalastyle:ignore null
-    F.transform(calls, (call, index) => F.struct(
+  /** Function and custom tool calls from a Chat Completions output struct, or null without calls. */
+  def chatToolCalls(structColName: String): Column = {
+    val choices = F.col(structColName).getField("choices")
+    val calls = F.when(F.size(choices) > 0, F.element_at(choices, 1))
+      .getField("message").getField("tool_calls")
+    nonEmptyOrNull(F.transform(calls, call => F.struct(
       call.getField("id").as("call_id"),
-      nullString.as("item_id"),
-      call.getField("type").as("type"),
-      F.coalesce(
-        call.getField("function").getField("name"),
-        call.getField("custom").getField("name")
-      ).as("name"),
-      F.coalesce(
-        call.getField("function").getField("arguments"),
-        call.getField("custom").getField("input")
-      ).as("arguments"),
-      nullString.as("status"),
-      index.cast(IntegerType).as("index")
-    ))
+      F.coalesce(call.getField("function").getField("name"), call.getField("custom").getField("name")).as("name"),
+      F.coalesce(call.getField("function").getField("arguments"), call.getField("custom").getField("input"))
+        .as("arguments"))))
   }
 
+  /** JSON array of a Responses output's replayable items, for stateless continuation through inputItemsCol. */
   def replayItemsColumn(structColName: String): Column = {
     val items = F.col(structColName).getField("output")
     val replayable = F.filter(

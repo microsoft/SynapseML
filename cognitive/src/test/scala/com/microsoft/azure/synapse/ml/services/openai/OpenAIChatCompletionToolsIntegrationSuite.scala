@@ -5,7 +5,8 @@ package com.microsoft.azure.synapse.ml.services.openai
 
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
-import org.apache.spark.sql.Row
+import org.apache.spark.sql.{DataFrame, Row, functions => F}
+import org.apache.spark.sql.types.DataType
 import spray.json._
 
 import java.net.{InetSocketAddress, ServerSocket}
@@ -48,13 +49,18 @@ class OpenAIChatCompletionToolsIntegrationSuite extends TestBase {
     }
   }
 
-  private def withServer(test: (String, ConcurrentLinkedQueue[String]) => Unit): Unit = {
+  private def withServer(test: (String, ConcurrentLinkedQueue[String]) => Unit): Unit =
+    withResponder(_ => ToolTestFixtures.ChatToolCallResponseJson)(test)
+
+  private def withResponder(response: String => String)
+                           (test: (String, ConcurrentLinkedQueue[String]) => Unit): Unit = {
     val port = freePort()
     val requests = new ConcurrentLinkedQueue[String]()
     val server = HttpServer.create(new InetSocketAddress("localhost", port), 10)
     server.createContext("/v1/chat/completions", (exchange: HttpExchange) => {
-      requests.add(readBody(exchange))
-      respond(exchange, ToolTestFixtures.ChatToolCallResponseJson)
+      val body = readBody(exchange)
+      requests.add(body)
+      respond(exchange, response(body))
     })
     server.start()
     try {
@@ -100,32 +106,100 @@ class OpenAIChatCompletionToolsIntegrationSuite extends TestBase {
     }
   }
 
-  test("OpenAIPrompt defaults to Chat tool calling without flagging tool-only output") {
-    withServer { (url, requests) =>
+  private def chatResponse(body: String): String =
+    if (body.contains("\"tool_call_id\"")) {
+      ToolTestFixtures.ChatTextResponseJson.replace("It is 24C in Boston.", "It is 20C in Seattle.")
+    } else if (body.contains("Boston")) {
+      ToolTestFixtures.ChatTextResponseJson
+    } else {
+      ToolTestFixtures.ChatFunctionAndCustomCallJson
+    }
+
+  private def byCity(df: DataFrame): Map[String, Row] =
+    df.collect().map(row => row.getAs[String]("city") -> row).toMap
+
+  test("OpenAIPrompt completes the Chat tool round trip in one stage") {
+    withResponder(chatResponse) { (url, requests) =>
+      val customTool = Map("type" -> "custom", "custom" -> Map("name" -> "run_sql"))
       val prompt = new OpenAIPrompt()
         .setUrl(url)
         .setDeploymentName("gpt-5.1")
         .setSubscriptionKey("local-stub-key")
-        .setPromptTemplate("Weather in {city}?")
-        .setTools(ToolTestFixtures.WeatherToolJson)
-        .setToolChoiceFunction("get_weather")
+        .setPromptTemplate("What is the weather in {city}?")
+        .setSystemPrompt("Be brief.")
+        .setTools(Seq(ToolTestFixtures.WeatherToolMap, customTool))
         .setToolCallsCol("tool_calls")
-        .setResponseStructCol("response_struct")
         .setOutputCol("answer")
-        .setErrorCol("error")
         .setConcurrency(1)
+      val cities = Seq("Seattle", "Boston").toDF("city")
+      val asked = prompt.transform(cities).cache()
+      assert(asked.schema.fieldNames.toSeq === Seq("city", "answer", "tool_calls", prompt.getErrorCol))
+      val first = byCity(asked)
+      assert(first("Seattle").getAs[String]("answer") == null) //scalastyle:ignore null
+      assert(first("Seattle").getAs[Seq[Row]]("tool_calls") === Seq(
+        Row("call_a", "get_weather", """{"city":"Seattle"}"""), Row("call_b", "run_sql", "SELECT 1")))
+      assert(first("Seattle").getAs[Row](prompt.getErrorCol) == null) //scalastyle:ignore null
+      assert(first("Boston").getAs[String]("answer") === "It is 24C in Boston.")
+      assert(first("Boston").isNullAt(first("Boston").fieldIndex("tool_calls")))
+      assert(requests.size() === 2)
+      val firstTools = requests.asScala.head.parseJson.asJsObject.fields("tools").asInstanceOf[JsArray].elements
+      assert(firstTools.map(_.asJsObject.fields("type")) === Seq(JsString("function"), JsString("custom")))
+      assert(firstTools.head.asJsObject.fields.contains("function"))
 
-      val row = prompt.transform(Seq("Seattle").toDF("city")).collect().head
-      assert(row.getAs[String]("answer") == null) //scalastyle:ignore null
-      assert(row.getAs[Seq[Row]]("tool_calls").head.getAs[String]("call_id") === "call_a")
-      assert(row.getAs[Row]("response_struct").getAs[String]("id") === "chatcmpl_1")
-      assert(row.getAs[Row]("error") == null) //scalastyle:ignore null
+      // Extra fields on each result, such as name and arguments, are ignored.
+      val results = asked.withColumn("tool_results", F.transform(F.col("tool_calls"),
+        call => call.withField("output", F.when(call.getField("name") === "run_sql", F.lit(1))
+          .otherwise(F.lit(20)))))
+      val answered = byCity(prompt.setToolResultsCol("tool_results").transform(results))
+      assert(answered("Seattle").getAs[String]("answer") === "It is 20C in Seattle.")
+      assert(answered("Seattle").isNullAt(answered("Seattle").fieldIndex("tool_calls")))
+      assert(answered("Seattle").getAs[Row](prompt.getErrorCol) == null) //scalastyle:ignore null
+      assert(answered("Boston").getAs[String]("answer") === "It is 24C in Boston.")
+      assert(requests.size() === 3)
 
-      val payload = requests.iterator().asScala.toSeq.head.parseJson.asJsObject
-      assert(payload.fields("tools").asInstanceOf[JsArray].elements.head
-        .asJsObject.fields.contains("function"))
-      assert(payload.fields("tool_choice").asJsObject.fields("function")
-        .asJsObject.fields("name") === JsString("get_weather"))
+      val messages = requests.asScala.last.parseJson.asJsObject.fields("messages").asInstanceOf[JsArray]
+        .elements.map(_.asJsObject)
+      assert(messages.map(_.fields("role")) === Seq("system", "user", "assistant", "tool", "tool").map(JsString(_)))
+      assert(messages(1).fields("content") === JsString("What is the weather in Seattle?"))
+      val assistant = messages(2)
+      assert(!assistant.fields.contains("content"))
+      assert(assistant.fields("tool_calls") === JsArray(
+        JsObject("id" -> JsString("call_a"), "type" -> JsString("function"), "function" -> JsObject(
+          "name" -> JsString("get_weather"), "arguments" -> JsString("""{"city":"Seattle"}"""))),
+        JsObject("id" -> JsString("call_b"), "type" -> JsString("custom"), "custom" -> JsObject(
+          "name" -> JsString("run_sql"), "input" -> JsString("SELECT 1")))))
+      assert(messages.drop(3).map(message => (message.fields("tool_call_id"), message.fields("content"))) ===
+        Seq(JsString("call_a") -> JsString("20"), JsString("call_b") -> JsString("1")))
+      asked.unpersist()
+    }
+  }
+
+  test("a continuation pass resolves existing output columns case-insensitively") {
+    withResponder(chatResponse) { (url, requests) =>
+      val prompt = new OpenAIPrompt()
+        .setUrl(url)
+        .setDeploymentName("gpt-5.1")
+        .setSubscriptionKey("local-stub-key")
+        .setPromptTemplate("What is the weather in {city}?")
+        .setTools(ToolTestFixtures.WeatherToolJson)
+        .setToolCallsCol("tool_calls")
+        .setOutputCol("answer")
+        .setToolResultsCol("tool_results")
+        .setConcurrency(1)
+      val needsTool = F.col("city") === "Seattle"
+      val call = F.struct(F.lit("call_a").as("call_id"), F.lit("get_weather").as("name"), F.lit("{}").as("arguments"))
+      val input = Seq("Seattle", "Boston").toDF("city")
+        .withColumn("Answer", F.when(!needsTool, F.lit("It is 24C in Boston.")))
+        .withColumn("TOOL_CALLS", F.when(needsTool, F.array(call)))
+        .withColumn("tool_results", F.when(needsTool,
+          F.array(F.struct(F.lit("call_a").as("call_id"), F.lit("20").as("output")))))
+      val output = prompt.transform(input)
+      assert(DataType.equalsStructurally(output.schema, prompt.transformSchema(input.schema), ignoreNullability = true))
+      assert(output.schema.fieldNames.toSeq === Seq("city", "answer", "tool_calls", "tool_results", prompt.getErrorCol))
+      val rows = byCity(output)
+      assert(rows("Seattle").getAs[String]("answer") === "It is 20C in Seattle.")
+      assert(rows("Boston").getAs[String]("answer") === "It is 24C in Boston.")
+      assert(requests.size() === 1)
     }
   }
 }

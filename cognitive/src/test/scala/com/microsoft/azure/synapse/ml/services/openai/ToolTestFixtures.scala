@@ -38,14 +38,19 @@ object ToolTestFixtures {
 
   val MessagesArrayType: ArrayType = ArrayType(MessageSchema, containsNull = false)
 
-  val FunctionOutputSchema: StructType =
-    OpenAIToolColumns.FunctionCallOutputStructType.elementType.asInstanceOf[StructType]
+  val ToolResultSchema: StructType = StructType(Seq(
+    StructField("call_id", StringType),
+    StructField("output", StringType),
+    StructField("status", StringType)
+  ))
+
+  val ToolResultsType: ArrayType = ArrayType(ToolResultSchema, containsNull = true)
 
   def message(role: String, content: String, name: String = null): Row = //scalastyle:ignore null
     new GenericRowWithSchema(Array[Any](role, content, name), MessageSchema)
 
-  def functionOutput(callId: String, output: String, status: String = null): Row = //scalastyle:ignore null
-    new GenericRowWithSchema(Array[Any](callId, output, status), FunctionOutputSchema)
+  def toolResult(callId: String, output: String, status: String = null): Row = //scalastyle:ignore null
+    new GenericRowWithSchema(Array[Any](callId, output, status), ToolResultSchema)
 
   def dynamicRow(fields: (String, DataType, Any)*): Row = {
     val schema = StructType(fields.map { case (name, dataType, _) =>
@@ -93,6 +98,55 @@ object ToolTestFixtures {
       |"system_fingerprint":null,
       |"usage":null,
       |"status":"completed"
+      |}""".stripMargin
+
+  /** A Responses reply that answers in text without calling a tool. */
+  val TextResponseJson: String = MessageResponseJson
+    .replace("resp_2", "resp_text").replace("It is 20C in Seattle.", "It is 24C in Boston.")
+
+  /** A follow-up Responses turn that asks for one more tool call. */
+  val SecondToolCallResponseJson: String = ToolCallResponseJson
+    .replace("resp_1", "resp_3").replace("call_a", "call_b").replace("fc_1", "fc_2")
+
+  /** A Chat reply that answers in text without calling a tool. */
+  val ChatTextResponseJson: String =
+    """{
+      |"id":"chatcmpl_text",
+      |"object":"chat.completion",
+      |"created":"2",
+      |"model":"gpt-5.1",
+      |"choices":[{
+      |  "index":0,
+      |  "message":{"role":"assistant","content":"It is 24C in Boston.","name":null,"refusal":null},
+      |  "finish_reason":"stop"
+      |}],
+      |"system_fingerprint":null,
+      |"usage":null
+      |}""".stripMargin
+
+  /** A Chat reply that calls one function tool and one custom tool. */
+  val ChatFunctionAndCustomCallJson: String =
+    """{
+      |"id":"chatcmpl_tools",
+      |"object":"chat.completion",
+      |"created":"3",
+      |"model":"gpt-5.1",
+      |"choices":[{
+      |  "index":0,
+      |  "message":{
+      |    "role":"assistant",
+      |    "content":null,
+      |    "name":null,
+      |    "refusal":null,
+      |    "tool_calls":[
+      |      {"id":"call_a","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Seattle\"}"}},
+      |      {"id":"call_b","type":"custom","custom":{"name":"run_sql","input":"SELECT 1"}}
+      |    ]
+      |  },
+      |  "finish_reason":"tool_calls"
+      |}],
+      |"system_fingerprint":null,
+      |"usage":null
       |}""".stripMargin
 
   val ChatToolCallResponseJson: String =

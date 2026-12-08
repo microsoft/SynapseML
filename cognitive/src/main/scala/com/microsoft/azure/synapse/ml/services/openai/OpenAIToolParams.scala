@@ -51,6 +51,9 @@ trait HasOpenAICommonToolParams extends HasServiceParams with Wrappable {
 
   def getTools: String = getScalarParam(tools)
 
+  /** True when tools are set as a value or bound to a column. */
+  private[openai] def toolsConfigured: Boolean = get(tools).orElse(getDefault(tools)).isDefined
+
   private[openai] def getToolsParamMode: String =
     get(tools).orElse(getDefault(tools)) match {
       case Some(Left(_)) => "scalar"
@@ -334,7 +337,7 @@ trait HasOpenAIToolParams extends HasOpenAICommonToolParams {
     super.toolParams :+ maxToolCalls
 }
 
-/** Inputs that continue a Responses turn after the application resolves function calls. */
+/** Inputs that continue a Responses turn after the application runs the requested tools. */
 trait HasResponsesInputParams extends HasServiceParams {
   val conversation: ServiceParam[String] = new ServiceParam[String](
     this,
@@ -355,15 +358,16 @@ trait HasResponsesInputParams extends HasServiceParams {
 
   def setConversationCol(value: String): this.type = setVectorParam(conversation, value)
 
-  val functionCallOutputsCol: Param[String] = new Param[String](
+  val toolResultsCol: Param[String] = new Param[String](
     this,
-    "functionCallOutputsCol",
-    "ARRAY<STRUCT<call_id,output,status>> column serialized as function_call_output items.")
+    "toolResultsCol",
+    "Column of tool results sent as function_call_output items: an array of structs with call_id and " +
+      "output. Outputs may be strings, structs, maps, arrays or other values; non-strings are sent as JSON. " +
+      "An optional status field is forwarded and other fields are ignored.")
 
-  def getFunctionCallOutputsCol: String = $(functionCallOutputsCol)
+  def getToolResultsCol: String = $(toolResultsCol)
 
-  def setFunctionCallOutputsCol(value: String): this.type =
-    set(functionCallOutputsCol, value)
+  def setToolResultsCol(value: String): this.type = set(toolResultsCol, value)
 
   val inputItemsCol: Param[String] = new Param[String](
     this,
@@ -374,108 +378,52 @@ trait HasResponsesInputParams extends HasServiceParams {
 
   def setInputItemsCol(value: String): this.type = set(inputItemsCol, value)
 
+  val replayItemsCol: Param[String] = new Param[String](
+    this,
+    "replayItemsCol",
+    "Optional output column with each response's replayable output items as a JSON array, for a " +
+      "stateless continuation through inputItemsCol.")
+
+  def getReplayItemsCol: String = $(replayItemsCol)
+
+  def setReplayItemsCol(value: String): this.type = set(replayItemsCol, value)
+
   private[openai] def hasContinuationInput: Boolean =
-    isSet(functionCallOutputsCol) || isSet(inputItemsCol)
+    isSet(toolResultsCol) || isSet(inputItemsCol)
 }
 
-trait HasOpenAIToolCallOutput extends Params {
+/** Adds the model's tool calls as a column whenever tools are set. */
+trait HasOpenAIToolCallOutput extends HasOpenAICommonToolParams {
   val toolCallsCol: Param[String] = new Param[String](
     this,
     "toolCallsCol",
-    "Optional ARRAY<STRUCT<call_id,item_id,type,name,arguments,status,index>> output column.")
+    "Column for the model's tool calls, added whenever tools are set: an array of structs with call_id, " +
+      "name and arguments, or null when the model answered without calling a tool.")
+  setDefault(toolCallsCol -> (uid + "_toolCalls"))
 
   def getToolCallsCol: String = $(toolCallsCol)
 
   def setToolCallsCol(value: String): this.type = set(toolCallsCol, value)
 
-  def toolCallsColumn(structColName: String): Column =
-    OpenAIToolColumns.toolCallsColumn(structColName)
+  /** Extracts tool calls from this stage's parsed response struct. */
+  protected def toolCallsExpr(outputCol: String): Column
 
-  def replayItemsColumn(structColName: String): Column =
-    OpenAIToolColumns.replayItemsColumn(structColName)
-
-  private[openai] def requireNewToolCallsColumn(schema: StructType): Unit =
-    get(toolCallsCol).foreach(OpenAIToolValidation.requireNewColumn(schema, _))
+  private[openai] def toolCallsOutput: Option[String] = if (toolsConfigured) Some(getToolCallsCol) else None
 
   private[openai] def withToolCallsSchema(schema: StructType): StructType =
-    get(toolCallsCol).map(schema.add(_, OpenAIToolColumns.ToolCallStructType)).getOrElse(schema)
+    toolCallsOutput.map { name =>
+      OpenAIColumnUtils.replaceOrAppendField(schema, StructField(name, OpenAIToolColumns.ToolCallStructType))
+    }.getOrElse(schema)
 
   private[openai] def withToolCalls(result: DataFrame, outputCol: String): DataFrame =
-    get(toolCallsCol).map(result.withColumn(_, toolCallsColumn(outputCol))).getOrElse(result)
-}
-
-/** Tool settings and opt-in tool outputs for OpenAIPrompt's Chat Completions and Responses modes. */
-trait HasOpenAIPromptToolOutput extends HasOpenAIToolParams with HasOpenAIToolCallOutput {
-  def getApiType: String
-
-  private[openai] def hasAIFoundryModel: Boolean
-
-  val responseStructCol: Param[String] = new Param[String](
-    this,
-    "responseStructCol",
-    "Optional column retaining the parsed service response struct, not the raw HTTP body.")
-
-  def getResponseStructCol: String = $(responseStructCol)
-
-  def setResponseStructCol(value: String): this.type = set(responseStructCol, value)
-
-  /** Prompt params that the unified AIPrompt request adapter does not translate. */
-  private[services] def promptToolParams: Seq[Param[_]] =
-    toolParams ++ Seq(toolCallsCol, responseStructCol)
-
-  private[openai] def promptToolColumns: Seq[(String, String)] =
-    get(toolCallsCol).map("toolCallsCol" -> _).toSeq ++ get(responseStructCol).map("responseStructCol" -> _)
-
-  override def toolCallsColumn(structColName: String): Column =
-    if (getApiType == "responses") {
-      super.toolCallsColumn(structColName)
-    } else {
-      OpenAIToolColumns.chatToolCallsColumn(structColName)
-    }
-
-  override def replayItemsColumn(structColName: String): Column = {
-    require(
-      getApiType == "responses",
-      "replayItemsColumn is only available with apiType='responses'")
-    super.replayItemsColumn(structColName)
-  }
-
-  private[openai] def validatePromptToolSetup(schema: StructType, apiType: String): Unit = {
-    if (hasAIFoundryModel && promptToolParams.exists(param => isSet(param))) {
-      throw new IllegalArgumentException(
-        "OpenAIPrompt tool calling is not supported for AI Foundry chat endpoints. " +
-          "Use an OpenAI chat_completions or responses endpoint.")
-    }
-    if (apiType != "responses" && isSet(maxToolCalls)) {
-      throw new IllegalArgumentException(
-        s"""${maxToolCalls.name} requires apiType='responses'. Use .setApiType("responses")""")
-    }
-    validateToolSetup()
-    validateToolColumnTypes(schema)
-    promptToolColumns.foreach { case (_, columnName) => OpenAIToolValidation.requireNewColumn(schema, columnName) }
-  }
-
-  private[openai] def addPromptToolColumns(result: DataFrame, serviceOutputCol: String): DataFrame = {
-    val withResponse = get(responseStructCol)
-      .map(withToolCalls(result, serviceOutputCol).withColumn(_, F.col(serviceOutputCol)))
-      .getOrElse(withToolCalls(result, serviceOutputCol))
-    withResponse.drop(serviceOutputCol)
-  }
-
-  /** Adds opt-in tool columns before errorCol, which remains the last column. */
-  private[openai] def addPromptToolSchema(schema: StructType, responseType: DataType, errorCol: String): StructType = {
-    val added = get(toolCallsCol).map(StructField(_, OpenAIToolColumns.ToolCallStructType)).toSeq ++
-      get(responseStructCol).map(StructField(_, responseType))
-    val (errors, others) = schema.fields.partition(_.name == errorCol)
-    StructType(others ++ added ++ errors)
-  }
-
-  override def pyAdditionalMethods: String =
-    super.pyAdditionalMethods + OpenAIToolPythonOverrides.PromptColumnMethods
+    toolCallsOutput.map(result.withColumn(_, toolCallsExpr(outputCol))).getOrElse(result)
 }
 
 private[openai] object OpenAIToolValidation {
   private val RequirementPrefix = "requirement failed: "
+
+  def messageOf(error: Throwable): String =
+    Option(error.getMessage).map(_.stripPrefix(RequirementPrefix)).getOrElse(error.getClass.getSimpleName)
 
   /** Row-level validation result: null when valid, otherwise the error message. */
   def errorMessage(validate: => Unit): String =
@@ -483,13 +431,8 @@ private[openai] object OpenAIToolValidation {
       validate
       null //scalastyle:ignore null
     } catch {
-      case scala.util.control.NonFatal(error) =>
-        Option(error.getMessage).map(_.stripPrefix(RequirementPrefix)).getOrElse(error.getClass.getSimpleName)
+      case scala.util.control.NonFatal(error) => messageOf(error)
     }
-
-  def requireNewColumn(schema: StructType, columnName: String): Unit =
-    require(!OpenAIColumnUtils.hasColumn(schema, columnName),
-      s"Column '$columnName' already exists in the input DataFrame")
 
   /** Adds row-validation errors to errorCol without overwriting service or upstream errors. */
   def mergeErrors(transformed: DataFrame, errorCol: String, validationErrorCol: String): DataFrame = {

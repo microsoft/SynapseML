@@ -68,39 +68,42 @@ class OpenAIChatCompletionToolsSuite extends TestBase {
     assert(tool.fields("content") === JsString("""{"tempC":20}"""))
   }
 
-  test("Chat tool calls project to the shared DataFrame contract") {
-    val parsed = Seq(1).toDF("id")
-      .select(F.from_json(
-        F.lit(ToolTestFixtures.ChatToolCallResponseJson),
-        OpenAIResponseSchemas.Chat
-      ).as("value"))
-      .withColumn("tool_calls", OpenAIToolColumns.chatToolCallsColumn("value"))
+  test("Chat tool calls project to the clean shared shape") {
+    def calls(json: String): Row = Seq(1).toDF("id")
+      .select(F.from_json(F.lit(json), OpenAIResponseSchemas.Chat).as("value"))
+      .withColumn("tool_calls", OpenAIToolColumns.chatToolCalls("value"))
       .collect()
       .head
-    val call = parsed.getAs[Seq[Row]]("tool_calls").head
-    assert(call.getAs[String]("call_id") === "call_a")
-    assert(call.getAs[String]("item_id") == null) //scalastyle:ignore null
-    assert(call.getAs[String]("type") === "function")
-    assert(call.getAs[String]("name") === "get_weather")
-    assert(call.getAs[String]("arguments") === """{"city":"Seattle"}""")
-    assert(call.getAs[Int]("index") === 0)
+    val parsed = calls(ToolTestFixtures.ChatToolCallResponseJson)
+    assert(parsed.getAs[Seq[Row]]("tool_calls") ===
+      Seq(Row("call_a", "get_weather", """{"city":"Seattle"}""")))
+    assert(calls(ToolTestFixtures.ChatFunctionAndCustomCallJson).getAs[Seq[Row]]("tool_calls") === Seq(
+      Row("call_a", "get_weather", """{"city":"Seattle"}"""),
+      Row("call_b", "run_sql", "SELECT 1")))
+    assert(calls(ToolTestFixtures.ChatTextResponseJson).isNullAt(1))
     val transformer = new OpenAIChatCompletion()
     assert(!transformer.isContentFiltered(parsed.getAs[Row]("value")))
     assert(transformer.getFilterReason(parsed.getAs[Row]("value")) === "tool_calls")
   }
 
-  test("Chat output and toolCallsCol schemas expose tool calls") {
+  test("Chat adds the tool calls column automatically whenever tools are set") {
     val transformer = new OpenAIChatCompletion()
       .setMessagesCol("messages")
       .setOutputCol("out")
-      .setToolCallsCol("calls")
+      .setTools(ToolTestFixtures.WeatherToolJson)
     val inputSchema = Seq(
       Seq(OpenAIMessage("user", "Weather in Seattle?"))
     ).toDF("messages").schema
 
     val output = transformer.transformSchema(inputSchema)
     assert(DataType.equalsStructurally(output("out").dataType, OpenAIResponseSchemas.Chat, ignoreNullability = true))
-    assert(output("calls").dataType === OpenAIToolColumns.ToolCallStructType)
+    assert(transformer.getToolCallsCol === transformer.uid + "_toolCalls")
+    assert(output(transformer.getToolCallsCol).dataType === OpenAIToolColumns.ToolCallStructType)
+    assert(transformer.setToolCallsCol("calls").transformSchema(inputSchema)("calls").dataType ===
+      OpenAIToolColumns.ToolCallStructType)
+    val withoutTools = new OpenAIChatCompletion().setMessagesCol("messages").setOutputCol("out")
+    assert(withoutTools.transformSchema(inputSchema).fieldNames.toSet ===
+      Set("messages", "out", withoutTools.getErrorCol))
     val message = OpenAIResponseSchemas.Chat("choices").dataType.asInstanceOf[ArrayType]
       .elementType.asInstanceOf[StructType]("message").dataType.asInstanceOf[StructType]
     assert(message.fieldNames.contains("tool_calls"))
@@ -109,43 +112,32 @@ class OpenAIChatCompletionToolsSuite extends TestBase {
   test("Chat generated Python exposes the supported tool surface") {
     val transformer = new OpenAIChatCompletion()
     assert(!transformer.hasParam("maxToolCalls"))
-    assert(!transformer.hasParam("functionCallOutputsCol"))
+    assert(!transformer.hasParam("toolResultsCol"))
     val generated = transformer.generatedPythonClass
     assert(generated.contains("def setTools("))
     assert(generated.contains("def setToolChoice("))
     assert(generated.contains("def addFunctionTool("))
-    assert(generated.contains("def toolCallsColumn("))
+    assert(generated.contains("def setToolCallsCol("))
     assert(generated.contains("""value = self._openai_tool_json(value, "tools")"""))
-    assert(!generated.contains("def setMaxToolCalls("))
-    assert(!generated.contains("def replayItemsColumn("))
+    Seq("def setMaxToolCalls(", "def toolCallsColumn(", "def replayItemsColumn(")
+      .foreach(removed => assert(!generated.contains(removed), removed))
   }
 
-  test("Chat rejects the Responses-only replay helper") {
-    val error = intercept[UnsupportedOperationException] {
-      new OpenAIChatCompletion().replayItemsColumn("out")
-    }
-    assert(error.getMessage ===
-      "replayItemsColumn is only available on OpenAIResponses")
-  }
-
-  test("Chat toolCallsCol cannot overwrite another public or input column") {
+  test("Chat toolCallsCol cannot overwrite a public column but replaces an input column in place") {
     val inputSchema = Seq(
       (Seq(OpenAIMessage("user", "Weather in Seattle?")), "existing")
     ).toDF("messages", "calls").schema
+    def chat: OpenAIChatCompletion = new OpenAIChatCompletion()
+      .setMessagesCol("messages")
+      .setOutputCol("out")
+      .setTools(ToolTestFixtures.WeatherToolJson)
     val error = intercept[IllegalArgumentException] {
-      new OpenAIChatCompletion()
-        .setMessagesCol("messages")
-        .setOutputCol("out")
-        .setToolCallsCol("out")
-        .transformSchema(inputSchema)
+      chat.setToolCallsCol("out").transformSchema(inputSchema)
     }
     assert(error.getMessage.contains("toolCallsCol 'out'"))
-    val existing = intercept[IllegalArgumentException] {
-      new OpenAIChatCompletion()
-        .setMessagesCol("messages")
-        .setToolCallsCol("CALLS")
-        .transformSchema(inputSchema)
-    }
-    assert(existing.getMessage.contains("Column 'CALLS' already exists"))
+    val replacing = chat.setToolCallsCol("calls")
+    val replaced = replacing.transformSchema(inputSchema)
+    assert(replaced.fieldNames.toSeq === Seq("messages", "calls", replacing.getErrorCol, "out"))
+    assert(replaced("calls").dataType === OpenAIToolColumns.ToolCallStructType)
   }
 }

@@ -5,7 +5,7 @@ package com.microsoft.azure.synapse.ml.services.openai
 
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
-import org.apache.spark.sql.Row
+import org.apache.spark.sql.{DataFrame, Row, functions => F}
 import org.apache.spark.sql.types._
 import spray.json._
 
@@ -49,17 +49,22 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
     }
   }
 
-  private def withServer(test: (String, ConcurrentLinkedQueue[String]) => Unit): Unit = {
+  private def defaultResponse(body: String): String =
+    if (body.contains("function_call_output")) ToolTestFixtures.MessageResponseJson
+    else ToolTestFixtures.ToolCallResponseJson
+
+  private def withServer(test: (String, ConcurrentLinkedQueue[String]) => Unit): Unit =
+    withResponder(defaultResponse)(test)
+
+  private def withResponder(response: String => String)
+                           (test: (String, ConcurrentLinkedQueue[String]) => Unit): Unit = {
     val port = freePort()
     val requests = new ConcurrentLinkedQueue[String]()
     val server = HttpServer.create(new InetSocketAddress("localhost", port), 10)
     server.createContext("/v1/responses", (exchange: HttpExchange) => {
       val body = readBody(exchange)
       requests.add(body)
-      val response =
-        if (body.contains("function_call_output")) ToolTestFixtures.MessageResponseJson
-        else ToolTestFixtures.ToolCallResponseJson
-      respond(exchange, response)
+      respond(exchange, response(body))
     })
     server.start()
     try {
@@ -68,6 +73,29 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
       server.stop(0)
     }
   }
+
+  private def toolResultsDf(rows: Seq[Row], outputType: DataType = StringType): DataFrame = {
+    val resultType = ArrayType(StructType(Seq(
+      StructField("call_id", StringType), StructField("output", outputType), StructField("status", StringType))))
+    spark.createDataFrame(rows.asJava, StructType(Seq(
+      StructField("id", IntegerType),
+      StructField("tool_results", resultType),
+      StructField("response_id", StringType))))
+  }
+
+  private def continuation(url: String): OpenAIResponses = new OpenAIResponses()
+    .setUrl(url)
+    .setDeploymentName("gpt-5.1")
+    .setSubscriptionKey("local-stub-key")
+    .setToolResultsCol("tool_results")
+    .setPreviousResponseIdCol("response_id")
+    .setTools(ToolTestFixtures.WeatherToolJson)
+    .setOutputCol("out")
+    .setConcurrency(1)
+
+  private def requestInputs(requests: ConcurrentLinkedQueue[String]): Seq[Seq[JsObject]] =
+    requests.iterator().asScala.toSeq.map(_.parseJson.asJsObject.fields("input").asInstanceOf[JsArray]
+      .elements.map(_.asJsObject))
 
   test("Responses executor path sends tools and projects structured calls") {
     withServer { (url, requests) =>
@@ -79,7 +107,7 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
         .setOutputCol("out")
         .setTools(ToolTestFixtures.WeatherToolJson)
         .setToolChoice("auto")
-        .setToolCallsCol("tool_calls")
+        .setReplayItemsCol("replay")
         .setConcurrency(1)
         .setTimeout(30.0)
 
@@ -93,38 +121,19 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
       assert(request.fields("model") === JsString("gpt-5.1"))
       assert(request.fields("input").asInstanceOf[JsArray].elements.head
         .asJsObject.fields("role") === JsString("user"))
-      val calls = result.getAs[Seq[Row]]("tool_calls")
-      assert(calls.size === 1)
-      assert(calls.head.getAs[String]("call_id") === "call_a")
-      assert(calls.head.getAs[String]("name") === "get_weather")
+      assert(result.getAs[Seq[Row]](transformer.getToolCallsCol) ===
+        Seq(Row("call_a", "get_weather", """{"city":"Seattle"}""")))
       assert(result.getAs[Row]("out").getAs[String]("status") === "completed")
       assert(result.getAs[Row](transformer.getErrorCol) == null) //scalastyle:ignore null
+      val replay = result.getAs[String]("replay").parseJson.asInstanceOf[JsArray].elements
+      assert(replay.map(_.asJsObject.fields("type")) === Seq(JsString("function_call")))
     }
   }
 
-  test("typed function outputs continue a stored response without messages") {
+  test("tool results continue a stored response without messages") {
     withServer { (url, requests) =>
-      val schema = StructType(Seq(
-        StructField("tool_results", OpenAIToolColumns.FunctionCallOutputStructType),
-        StructField("response_id", StringType)
-      ))
-      val row = Row(
-        Seq(ToolTestFixtures.functionOutput(
-          "call_a",
-          """{"tempC":20}""",
-          "completed")),
-        "resp_1"
-      )
-      val df = spark.createDataFrame(Seq(row).asJava, schema)
-      val transformer = new OpenAIResponses()
-        .setUrl(url)
-        .setDeploymentName("gpt-5.1")
-        .setSubscriptionKey("local-stub-key")
-        .setFunctionCallOutputsCol("tool_results")
-        .setPreviousResponseIdCol("response_id")
-        .setTools(ToolTestFixtures.WeatherToolJson)
-        .setOutputCol("out")
-        .setConcurrency(1)
+      val df = toolResultsDf(Seq(Row(1, Seq(Row("call_a", """{"tempC":20}""", "completed")), "resp_1")))
+      val transformer = continuation(url)
 
       val result = transformer.transform(df)
         .select(transformer.getOutputMessageText("out").as("text"))
@@ -136,7 +145,32 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
       assert(input.size === 1)
       assert(input.head.asJsObject.fields("type") === JsString("function_call_output"))
       assert(input.head.asJsObject.fields("call_id") === JsString("call_a"))
+      assert(input.head.asJsObject.fields("status") === JsString("completed"))
       assert(request.fields("previous_response_id") === JsString("resp_1"))
+    }
+  }
+
+  test("tool results with struct, map and numeric outputs are sent as text") {
+    withServer { (url, requests) =>
+      val transformer = continuation(url)
+      val structOutput = spark.createDataFrame(Seq(Row(1, "resp_1")).asJava, StructType(Seq(
+        StructField("id", IntegerType), StructField("response_id", StringType))))
+        .withColumn("tool_results", F.array(F.struct(
+          F.lit("call_a").as("call_id"),
+          F.lit("get_weather").as("name"),
+          F.struct(F.lit(20).as("temperatureC"), F.lit("sunny").as("sky")).as("output"))))
+      val mapOutput = structOutput.withColumn("tool_results", F.array(F.struct(
+        F.lit("call_a").as("call_id"), F.map(F.lit("temperatureC"), F.lit(20)).as("output"))))
+      val numberOutput = structOutput.withColumn("tool_results", F.array(F.struct(
+        F.lit("call_a").as("call_id"), F.lit(20.5).as("output"))))
+      Seq(structOutput, mapOutput, numberOutput).foreach { df =>
+        val row = transformer.transform(df).collect().head
+        assert(row.getAs[Row](transformer.getErrorCol) == null) //scalastyle:ignore null
+      }
+      val outputs = requestInputs(requests).map(_.head.fields("output"))
+      assert(outputs === Seq(JsString("""{"temperatureC":20,"sky":"sunny"}"""),
+        JsString("""{"temperatureC":20}"""), JsString("20.5")))
+      assert(requestInputs(requests).forall(_.head.fields.keySet === Set("type", "call_id", "output")))
     }
   }
 
@@ -230,32 +264,18 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
     }
   }
 
-  test("continuation rows without input are skipped and malformed outputs fail before HTTP") {
+  test("continuation rows without input are skipped and malformed results fail before HTTP") {
     withServer { (url, requests) =>
-      val schema = StructType(Seq(
-        StructField("id", IntegerType),
-        StructField("tool_results", OpenAIToolColumns.FunctionCallOutputStructType),
-        StructField("response_id", StringType)
-      ))
       val rows = Seq(
-        Row(1, Seq(ToolTestFixtures.functionOutput("call_a", "ok")), "resp_1"),
+        Row(1, Seq(Row("call_a", "ok", null)), "resp_1"), //scalastyle:ignore null
         Row(2, Seq.empty[Row], "resp_2"),
         Row(3, null, "resp_3"), //scalastyle:ignore null
-        Row(4, Seq(ToolTestFixtures.functionOutput("call_a", "x"),
-          ToolTestFixtures.functionOutput("call_a", "y")), "resp_4")
+        Row(4, Seq(Row("call_a", "x", null), Row("call_a", "y", null)), "resp_4") //scalastyle:ignore null
       )
-      val transformer = new OpenAIResponses()
-        .setUrl(url)
-        .setDeploymentName("gpt-5.1")
-        .setSubscriptionKey("local-stub-key")
-        .setFunctionCallOutputsCol("tool_results")
-        .setPreviousResponseIdCol("response_id")
-        .setTools(ToolTestFixtures.WeatherToolJson)
-        .setOutputCol("out")
-        .setConcurrency(1)
+      val transformer = continuation(url)
 
       // Sort after collect: orderBy's range sampling would evaluate the HTTP plan a second time.
-      val output = transformer.transform(spark.createDataFrame(rows.asJava, schema)).collect()
+      val output = transformer.transform(toolResultsDf(rows)).collect()
         .sortBy(_.getAs[Int]("id"))
       assert(output.head.getAs[Row]("out") != null) //scalastyle:ignore null
       output.slice(1, 3).foreach { row =>
@@ -264,7 +284,7 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
       }
       assert(output(3).getAs[Row]("out") == null) //scalastyle:ignore null
       assert(output(3).getAs[Row](transformer.getErrorCol).getAs[String]("response") ===
-        "function_call_output call_id values must be unique")
+        "tool result call_id values must be unique")
       assert(requests.size() === 1)
       assert(requests.peek().contains("resp_1"))
 
@@ -288,25 +308,16 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
       val schema = StructType(Seq(
         StructField("id", IntegerType),
         StructField("messages", messageType),
-        StructField("tool_results", OpenAIToolColumns.FunctionCallOutputStructType),
+        StructField("tool_results", ToolTestFixtures.ToolResultsType),
         StructField("response_id", StringType)
       ))
       val rows = Seq(
         Row(1, Seq(Row(null, "follow up question")), //scalastyle:ignore null
-          Seq(ToolTestFixtures.functionOutput("call_a", "ok")), "resp_invalid"),
+          Seq(ToolTestFixtures.toolResult("call_a", "ok")), "resp_invalid"),
         Row(2, Seq(Row("user", "follow up question")),
-          Seq(ToolTestFixtures.functionOutput("call_b", "ok")), "resp_valid")
+          Seq(ToolTestFixtures.toolResult("call_b", "ok")), "resp_valid")
       )
-      val transformer = new OpenAIResponses()
-        .setUrl(url)
-        .setDeploymentName("gpt-5.1")
-        .setSubscriptionKey("local-stub-key")
-        .setMessagesCol("messages")
-        .setFunctionCallOutputsCol("tool_results")
-        .setPreviousResponseIdCol("response_id")
-        .setTools(ToolTestFixtures.WeatherToolJson)
-        .setOutputCol("out")
-        .setConcurrency(1)
+      val transformer = continuation(url).setMessagesCol("messages")
 
       val output = transformer.transform(spark.createDataFrame(rows.asJava, schema)).collect()
         .sortBy(_.getAs[Int]("id"))
@@ -324,33 +335,18 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
 
   test("rows without continuation context or with non-positive maxToolCalls fail before HTTP") {
     withServer { (url, requests) =>
-      val schema = StructType(Seq(
-        StructField("id", IntegerType),
-        StructField("tool_results", OpenAIToolColumns.FunctionCallOutputStructType),
-        StructField("response_id", StringType),
-        StructField("max_calls", IntegerType)
-      ))
       val rows = Seq(
-        Row(1, Seq(ToolTestFixtures.functionOutput("call_a", "ok")), "resp_valid", 2),
-        Row(2, Seq(ToolTestFixtures.functionOutput("call_b", "ok")), " ", 2),
-        Row(3, Seq(ToolTestFixtures.functionOutput("call_c", "ok")), "resp_zero", 0)
+        Row(1, Seq(Row("call_a", "ok", null)), "resp_valid"), //scalastyle:ignore null
+        Row(2, Seq(Row("call_b", "ok", null)), " "), //scalastyle:ignore null
+        Row(3, Seq(Row("call_c", "ok", null)), "resp_zero") //scalastyle:ignore null
       )
-      val transformer = new OpenAIResponses()
-        .setUrl(url)
-        .setDeploymentName("gpt-5.1")
-        .setSubscriptionKey("local-stub-key")
-        .setFunctionCallOutputsCol("tool_results")
-        .setPreviousResponseIdCol("response_id")
-        .setMaxToolCallsCol("max_calls")
-        .setTools(ToolTestFixtures.WeatherToolJson)
-        .setOutputCol("out")
-        .setConcurrency(1)
+      val transformer = continuation(url).setMaxToolCallsCol("max_calls")
+      val df = toolResultsDf(rows).withColumn("max_calls", F.when(F.col("id") === 3, 0).otherwise(2))
 
-      val output = transformer.transform(spark.createDataFrame(rows.asJava, schema)).collect()
-        .sortBy(_.getAs[Int]("id"))
+      val output = transformer.transform(df).collect().sortBy(_.getAs[Int]("id"))
       def error(index: Int): String = output(index).getAs[Row](transformer.getErrorCol).getAs[String]("response")
       assert(output.head.getAs[Row]("out") != null) //scalastyle:ignore null
-      assert(error(1).startsWith("function_call_output items need a previous_response_id"))
+      assert(error(1).startsWith("tool results need a previous_response_id"))
       assert(error(2) === "maxToolCalls must be a positive integer")
       val bodies = requests.iterator().asScala.toSeq
       assert(bodies.size === 1)
@@ -358,35 +354,101 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
     }
   }
 
-  test("OpenAIPrompt retains parsed response and does not flag tool-only rows") {
-    withServer { (url, requests) =>
-      val prompt = new OpenAIPrompt()
-        .setUrl(url)
-        .setDeploymentName("gpt-5.1")
-        .setSubscriptionKey("local-stub-key")
-        .setApiType("responses")
-        .setPromptTemplate("Weather in {city}?")
-        .setTools(ToolTestFixtures.WeatherToolJson)
-        .setToolCallsCol("tool_calls")
-        .setResponseStructCol("response_struct")
-        .setOutputCol("answer")
-        .setErrorCol("error")
-        .setConcurrency(1)
+  private def promptResponse(body: String): String =
+    if (body.contains("\"call_b\"")) ToolTestFixtures.MessageResponseJson
+    else if (body.contains("function_call_output")) ToolTestFixtures.SecondToolCallResponseJson
+    else if (body.contains("Boston")) ToolTestFixtures.TextResponseJson
+    else ToolTestFixtures.ToolCallResponseJson
 
-      val input = Seq("Seattle").toDF("city")
-      val output = prompt.transform(input)
-      val declaredSchema = prompt.transformSchema(input.schema)
-      assert(output.schema.fieldNames === declaredSchema.fieldNames)
-      assert(DataType.equalsStructurally(
-        output.schema,
-        declaredSchema,
+  private def weatherPrompt(url: String): OpenAIPrompt = new OpenAIPrompt()
+    .setUrl(url)
+    .setDeploymentName("gpt-5.1")
+    .setSubscriptionKey("local-stub-key")
+    .setApiType("responses")
+    .setPromptTemplate("What is the weather in {city}?")
+    .setTools(ToolTestFixtures.WeatherToolJson)
+    .setToolCallsCol("tool_calls")
+    .setResponseIdCol("response_id")
+    .setOutputCol("answer")
+    .setConcurrency(1)
+
+  private def withResults(df: DataFrame): DataFrame =
+    df.withColumn("tool_results", F.transform(F.col("tool_calls"), call => F.struct(
+      call.getField("call_id").as("call_id"),
+      F.struct(F.lit(20).as("temperatureC")).as("output"))))
+
+  private def byCity(df: DataFrame): Map[String, Row] =
+    df.collect().map(row => row.getAs[String]("city") -> row).toMap
+
+  test("OpenAIPrompt completes the Responses tool round trip in one stage") {
+    withResponder(promptResponse) { (url, requests) =>
+      val prompt = weatherPrompt(url)
+      val cities = Seq("Seattle", "Boston").toDF("city")
+      val asked = prompt.transform(cities).cache()
+      assert(asked.schema.fieldNames.toSeq ===
+        Seq("city", "answer", "tool_calls", "response_id", prompt.getErrorCol))
+      assert(DataType.equalsStructurally(asked.schema, prompt.transformSchema(cities.schema),
         ignoreNullability = true))
-      val row = output.collect().head
-      assert(row.getAs[String]("answer") == null) //scalastyle:ignore null
-      assert(row.getAs[Seq[Row]]("tool_calls").head.getAs[String]("call_id") === "call_a")
-      assert(row.getAs[Row]("response_struct").getAs[String]("id") === "resp_1")
-      assert(row.getAs[Row]("error") == null) //scalastyle:ignore null
+      val first = byCity(asked)
+      assert(first("Seattle").getAs[String]("answer") == null) //scalastyle:ignore null
+      assert(first("Seattle").getAs[Seq[Row]]("tool_calls") ===
+        Seq(Row("call_a", "get_weather", """{"city":"Seattle"}""")))
+      assert(first("Seattle").getAs[String]("response_id") === "resp_1")
+      assert(first("Seattle").getAs[Row](prompt.getErrorCol) == null) //scalastyle:ignore null
+      assert(first("Boston").getAs[String]("answer") === "It is 24C in Boston.")
+      assert(first("Boston").isNullAt(first("Boston").fieldIndex("tool_calls")))
+      assert(requests.size() === 2)
+      assert(requests.asScala.forall(_.parseJson.asJsObject.fields("store") === JsTrue))
+
+      val results = withResults(asked)
+      val continued = prompt.setPreviousResponseIdCol("response_id").setToolResultsCol("tool_results")
+      val answered = continued.transform(results).cache()
+      assert(DataType.equalsStructurally(answered.schema, continued.transformSchema(results.schema),
+        ignoreNullability = true))
+      val second = byCity(answered)
+      assert(second("Seattle").getAs[String]("answer") == null) //scalastyle:ignore null
+      assert(second("Seattle").getAs[Seq[Row]]("tool_calls").map(_.getAs[String]("call_id")) === Seq("call_b"))
+      assert(second("Seattle").getAs[String]("response_id") === "resp_3")
+      assert(second("Boston").getAs[String]("answer") === "It is 24C in Boston.")
+      assert(second("Boston").getAs[String]("response_id") === "resp_text")
+      assert(requests.size() === 3)
+      val request = requests.asScala.last.parseJson.asJsObject
+      assert(request.fields("previous_response_id") === JsString("resp_1"))
+      assert(request.fields("tools").isInstanceOf[JsArray])
+      val input = request.fields("input").asInstanceOf[JsArray].elements.map(_.asJsObject)
+      assert(input.map(_.fields("type")) === Seq(JsString("function_call_output")))
+      assert(input.head.fields("output") === JsString("""{"temperatureC":20}"""))
+
+      // A second round: the same stage answers the new call and reads the newest response id.
+      val last = byCity(continued.transform(withResults(answered.drop("tool_results"))))
+      assert(last("Seattle").getAs[String]("answer") === "It is 20C in Seattle.")
+      assert(last("Seattle").isNullAt(last("Seattle").fieldIndex("tool_calls")))
+      assert(last("Seattle").getAs[String]("response_id") === "resp_2")
+      assert(last("Boston").getAs[String]("answer") === "It is 24C in Boston.")
+      assert(requests.size() === 4)
+      assert(requests.asScala.last.parseJson.asJsObject.fields("previous_response_id") === JsString("resp_3"))
+      answered.unpersist()
+      asked.unpersist()
+    }
+  }
+
+  test("OpenAIPrompt reports a continuation row without a response id and sends no request for it") {
+    withResponder(promptResponse) { (url, requests) =>
+      val prompt = weatherPrompt(url).setPreviousResponseIdCol("response_id").setToolResultsCol("tool_results")
+      val input = Seq(("Seattle", "resp_1"), ("Portland", null)).toDF("city", "response_id") //scalastyle:ignore null
+        .withColumn("tool_results", F.array(F.struct(F.lit("call_a").as("call_id"), F.lit("20").as("output"))))
+      val rows = byCity(prompt.transform(input))
+      assert(rows("Seattle").getAs[Seq[Row]]("tool_calls").map(_.getAs[String]("call_id")) === Seq("call_b"))
+      assert(rows("Portland").getAs[Row](prompt.getErrorCol).getAs[String]("response")
+        .startsWith("tool results need a previous_response_id"))
+      assert(rows("Portland").getAs[String]("answer") == null) //scalastyle:ignore null
       assert(requests.size() === 1)
+
+      val stateless = intercept[IllegalArgumentException] {
+        weatherPrompt(url).setStore(false).setPreviousResponseIdCol("response_id").setToolResultsCol("tool_results")
+          .transform(input)
+      }
+      assert(stateless.getMessage.contains("do not set store=False"))
     }
   }
 }

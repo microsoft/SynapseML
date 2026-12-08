@@ -60,47 +60,4 @@ private[openai] object OpenAIToolPythonOverrides {
       |    raw = self._java_obj.getTools()
       |    return json.loads(raw) if raw else []
       |""".stripMargin
-
-  private val ToolCallsColumn: String =
-    """
-      |def toolCallsColumn(self, outputCol=None):
-      |    from pyspark.sql.column import Column
-      |    return Column(self._java_obj.toolCallsColumn(outputCol or self.getOutputCol()))
-      |""".stripMargin
-
-  val ChatColumnMethods: String = ToolCallsColumn
-
-  val ResponsesColumnMethods: String = ToolCallsColumn +
-    """
-      |def replayItemsColumn(self, outputCol=None):
-      |    from pyspark.sql.column import Column
-      |    return Column(self._java_obj.replayItemsColumn(outputCol or self.getOutputCol()))
-      |""".stripMargin
-
-  val PromptColumnMethods: String =
-    """
-      |def _resolveToolResponseStructCol(self, outputCol, helperName):
-      |    if outputCol:
-      |        return outputCol
-      |    if self.isSet(self.responseStructCol):
-      |        responseStructCol = self.getResponseStructCol()
-      |        if responseStructCol:
-      |            return responseStructCol
-      |    raise ValueError(
-      |        "{} requires outputCol or a configured responseStructCol; "
-      |        "OpenAIPrompt.getOutputCol() is text, not a service response struct".format(helperName)
-      |    )
-      |
-      |def toolCallsColumn(self, outputCol=None):
-      |    from pyspark.sql.column import Column
-      |    structCol = self._resolveToolResponseStructCol(outputCol, "toolCallsColumn")
-      |    self._transfer_params_to_java()
-      |    return Column(self._java_obj.toolCallsColumn(structCol))
-      |
-      |def replayItemsColumn(self, outputCol=None):
-      |    from pyspark.sql.column import Column
-      |    structCol = self._resolveToolResponseStructCol(outputCol, "replayItemsColumn")
-      |    self._transfer_params_to_java()
-      |    return Column(self._java_obj.replayItemsColumn(structCol))
-      |""".stripMargin
 }
