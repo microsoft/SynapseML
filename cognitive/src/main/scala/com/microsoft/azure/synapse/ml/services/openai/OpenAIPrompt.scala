@@ -37,7 +37,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
   with HasErrorCol with HasOutputCol
   with HasURL with HasCustomCogServiceDomain with ConcurrencyParams
   with HasSubscriptionKey with HasAADToken with HasCustomAuthHeader
-  with HasCognitiveServiceInput
+  with HasCognitiveServiceInput with HasOpenAIPromptToolOutput
   with ComplexParamsWritable with SynapseMLLogging with HasGlobalParams with Wrappable {
   override protected lazy val pyInternalWrapper: Boolean = true
   logClass(FeatureNames.AiServices.OpenAI)
@@ -215,10 +215,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
   def getStoreCol: String = getVectorParam(store)
   def setStoreCol(v: String): this.type = setVectorParam(store, v)
 
-  private def mayStoreResponses: Boolean = get(store).orElse(getDefault(store)).exists {
-    case Left(value) => value
-    case Right(_) => true
-  }
+  private def mayStoreResponses: Boolean = storesResponses
 
   val previousResponseId: ServiceParam[String] = new ServiceParam[String](
     this,
@@ -385,9 +382,9 @@ class OpenAIPrompt(override val uid: String) extends Transformer
       transformed.columns.toSet ++ Seq(getOutputCol, getResponseIdCol) ++ get(usageCol))
     var result = transformed
     if (mayStoreResponses) {
-      val storeEnabled = get(store).orElse(getDefault(store)) match {
+      val storeEnabled = effectiveStore match {
         case Some(Right(columnName)) => F.col(columnName)
-        case _ => F.lit(getStore)
+        case value => F.lit(value.exists(_.left.toOption.contains(true)))
       }
       result = result.withColumn(storeFlagCol, storeEnabled)
     }
@@ -403,7 +400,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
         F.when(responseCol.isNotNull && F.col(storeFlagCol), responseCol.getField("id")))
     }
     result = result.drop(serviceOutputCol, storeFlagCol)
-    result.select(result.columns.filter(_ != getErrorCol).map(col) :+ col(getErrorCol): _*)
+    result.select(promptColumnOrder(result.columns).map(col): _*)
   }
 
   private def processPathColumns(df: DataFrame): (DataFrame, Seq[String], Map[String, String], String) = {
@@ -478,12 +475,11 @@ class OpenAIPrompt(override val uid: String) extends Transformer
     validateUsageColSupport(currentApiType)
   }
 
-  private def validatePublicColumnNames(): Unit =
-    OpenAIColumnUtils.validateDistinctColumns(
-      "messagesCol" -> getMessagesCol,
-      "outputCol" -> getOutputCol,
-      "errorCol" -> getErrorCol
-    )
+  private def validatePublicColumnNames(schema: StructType): Unit = {
+    OpenAIColumnUtils.validateDistinctColumns(Seq("messagesCol" -> getMessagesCol, "outputCol" -> getOutputCol,
+      "errorCol" -> getErrorCol) ++ promptToolColumns: _*)
+    validatePromptToolSetup(schema, resolvedApiType)
+  }
 
   private def attachmentsColumn(pathColumnNames: Seq[String]): Column = {
     if (pathColumnNames.nonEmpty) {
@@ -545,21 +541,22 @@ class OpenAIPrompt(override val uid: String) extends Transformer
   override def transform(dataset: Dataset[_]): DataFrame = {
     transferGlobalParamsToParamMap()
     validateResponsesApiParams()
-    validatePublicColumnNames()
+    validatePublicColumnNames(dataset.schema)
 
     logTransform[DataFrame]({
-      val df = dataset.toDF
+      val turn = toolTurn(dataset.toDF)
+      val df = turn.input
       val service = getOpenAIChatService
 
       val (dfWithFilenames, pathColumnNames, filenameColMapping, templateWithFilenameRefs) =
         processPathColumns(df)
 
       val promptCol = Functions.template(templateWithFilenameRefs)
-      val dfWithFile = addPromptMessages(dfWithFilenames, promptCol, pathColumnNames)
+      val dfWithFile = turn.messages(addPromptMessages(dfWithFilenames, promptCol, pathColumnNames))
 
       val (dfTemplated, inputColName, serviceConfigured) =
         configureService(service, dfWithFile, F.col(getMessagesCol))
-      val result = generateText(serviceConfigured, dfTemplated)
+      val result = turn.finish(generateText(serviceConfigured, dfTemplated))
       val resultCleaned = dropFilenameColumns(result, filenameColMapping)
 
       if (getDropPrompt) resultCleaned.drop(inputColName) else resultCleaned
@@ -675,7 +672,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
     param.name == store.name && !mayStoreResponses && (getApiType == "chat_completions" || hasAIFoundryModel)
 
   //deployment name can be set by user, it doesn't have to match with model name
-  private def getOpenAIChatService: OpenAIServicesBase with HasTextOutput = {
+  private[openai] def getOpenAIChatService: OpenAIServicesBase with HasTextOutput = {
     val completion: OpenAIServicesBase with HasTextOutput =
       if (hasAIFoundryModel) {
         new AIFoundryChatCompletion()
@@ -691,6 +688,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
       .filter(p => !localParamNames.contains(p.param.name) && completion.hasParam(p.param.name))
       .filterNot(p => skipNoOpStore(p.param))
       .foreach(p => completion.set(completion.getParam(p.param.name), p.value))
+    configureToolService(completion)
 
     if (this.isDefined(model) &&
         !isSet(deploymentName) &&
@@ -754,7 +752,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
     T.ArrayType(Encoders.product[OpenAICompositeMessage].schema, containsNull = true)
 
   private def schemaWithPromptMessages(schema: StructType): StructType = {
-    val messagesField = StructField(getMessagesCol, promptMessagesDataType, nullable = true)
+    val messagesField = StructField(getMessagesCol, toolTurnMessagesType(promptMessagesDataType), nullable = true)
     OpenAIColumnUtils.replaceOrAppendField(schema, messagesField)
   }
 
@@ -765,7 +763,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
   }
 
   private def transformSchemaWithResolvedParams(schema: StructType): StructType = {
-    validatePublicColumnNames()
+    validatePublicColumnNames(schema)
     val outputDataType: DataType = getParser.outputSchema
     val service = getOpenAIChatService
     val inputSchema = schemaWithPromptMessages(schema)
@@ -792,9 +790,7 @@ class OpenAIPrompt(override val uid: String) extends Transformer
       resultSchema = OpenAIColumnUtils.replaceOrAppendField(resultSchema, StructField(getResponseIdCol, T.StringType))
     }
 
-    val errorFieldOpt: Option[StructField] = resultSchema.fields.find(_.name == getErrorCol)
-    val fieldsWithoutError: Array[StructField] = resultSchema.fields.filterNot(_.name == getErrorCol)
-    StructType(fieldsWithoutError ++ errorFieldOpt.toSeq)
+    StructType(promptColumnOrder(resultSchema.fieldNames).map(resultSchema(_)))
   }
 }
 // scalastyle:on number.of.methods

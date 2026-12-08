@@ -166,4 +166,11 @@ class VerifyUntypedArrayParam extends TestBase {
       }
     }
   }
+
+  test("AnyJsonFormat writes JsValue payload entries unchanged") {
+    val tools: Any = JsArray(JsObject("type" -> JsString("function")), JsNull)
+    val payload: Any = ListMap("tools" -> tools, "tool_choice" -> JsString("auto"))
+    assert(payload.toJson.compactPrint ===
+      """{"tools":[{"type":"function"},null],"tool_choice":"auto"}""")
+  }
 }

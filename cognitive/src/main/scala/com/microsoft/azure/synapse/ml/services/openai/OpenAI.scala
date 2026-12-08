@@ -123,6 +123,12 @@ private[openai] object OpenAIColumnUtils {
   private def existingColumn(df: DataFrame, configuredName: String): Option[String] =
     df.columns.find(columnName => namesMatch(columnName, configuredName))
 
+  def findField(schema: StructType, configuredName: String): Option[StructField] =
+    schema.fields.find(field => namesMatch(field.name, configuredName))
+
+  def hasColumn(schema: StructType, configuredName: String): Boolean =
+    findField(schema, configuredName).isDefined
+
   def resolvedColumnName(df: DataFrame, configuredName: String): String =
     existingColumn(df, configuredName).getOrElse(configuredName)
 

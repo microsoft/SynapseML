@@ -143,7 +143,8 @@ private[services] trait AIPromptFuzzing[S <: AIPrompt] extends TransformerFuzzin
   override def pyTestInstantiateModel(stage: S, num: Int): String = {
     // Keep UID-derived defaults implicit when the generator falls back to explicit Params.
     val columns = JsObject("messagesCol" -> JsString(stage.getMessagesCol),
-      "responseIdCol" -> JsString(stage.getResponseIdCol)).compactPrint
+      "responseIdCol" -> JsString(stage.getResponseIdCol),
+      "toolCallsCol" -> JsString(stage.getToolCallsCol)).compactPrint
     super.pyTestInstantiateModel(stage, num) + s"model._setDefault(**$columns)\n"
   }
 }

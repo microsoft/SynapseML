@@ -234,6 +234,12 @@ private[ai] final class AIRequestAdapter(stage: AIPrompt, schema: StructType) ex
       throw new IllegalArgumentException(
         s"${param.name} is not supported by apiType='$api'; use a supported typed option or explicit extraBody")
     }
+    // OpenAIPrompt's tool settings are not translated; AIPrompt sends tools only through extraBody.
+    stage.promptToolParams.find(p => stage.isSet(p)).foreach { param =>
+      throw new IllegalArgumentException(
+        s"${param.name} is not supported by AIPrompt; pass tool definitions in extraBody with rawResponseCol " +
+          "or use OpenAIPrompt")
+    }
     require(!(stage.isDefined(stage.maxTokens) && stage.isDefined(stage.maxCompletionTokens)),
       "Cannot set both maxTokens and maxCompletionTokens")
     require(stage.getConcurrency > 0, "concurrency must be positive")

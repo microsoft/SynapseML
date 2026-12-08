@@ -35,13 +35,13 @@ ImageSchema = StructType(
 
 def toNDArray(image):
     """
-    Converts an image to a 1-dimensional array
+    Converts an image row to a height-by-width-by-channel array.
 
     Args:
         image (object): The image to be converted
 
     Returns:
-        array: The image as a 1-dimensional array
+        array: Grayscale or RGB pixels as unsigned bytes.
     """
     data = image.data
     if isinstance(data, (bytes, bytearray)):
