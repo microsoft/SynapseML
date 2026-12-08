@@ -8,7 +8,7 @@ import com.microsoft.azure.synapse.ml.lightgbm.{DriverUnreachableFailure, LightG
 import org.apache.logging.log4j.{Level, LogManager}
 import org.apache.logging.log4j.core.{Filter, LogEvent, LoggerContext}
 import org.apache.logging.log4j.core.appender.AbstractAppender
-import org.apache.logging.log4j.core.config.Property
+import org.apache.logging.log4j.core.config.{LoggerConfig, Property}
 import org.apache.logging.log4j.core.layout.PatternLayout
 import org.apache.spark.internal.Logging
 import org.scalatest.funsuite.AnyFunSuite
@@ -147,11 +147,22 @@ class BarrierNetworkRecoverySuite extends AnyFunSuite {
         }
       }
     }
-    val root = LogManager.getContext(false).asInstanceOf[LoggerContext].getRootLogger
+    val context = LogManager.getContext(false).asInstanceOf[LoggerContext]
+    val configuration = context.getConfiguration
+    val loggerName = classOf[NetworkManager].getName
+    // Listen on the NetworkManager logger itself. If a TestBase suite ran first in this JVM, log4j1 compatibility
+    // loads this module's log4j.properties, which stops com.microsoft loggers from reaching the root logger.
+    val inherited = configuration.getLoggerConfig(loggerName)
+    val loggerConfig =
+      if (inherited.getName == loggerName) inherited else new LoggerConfig(loggerName, inherited.getLevel, true)
+    if (loggerConfig ne inherited) configuration.addLogger(loggerName, loggerConfig)
     appender.start()
-    root.addAppender(appender)
+    loggerConfig.addAppender(appender, Level.ERROR, noFilter)
+    context.updateLoggers()
     try action(() => logged.toArray.toSeq.map(_.toString)) finally {
-      root.removeAppender(appender)
+      loggerConfig.removeAppender(appender.getName)
+      if (loggerConfig ne inherited) configuration.removeLogger(loggerName)
+      context.updateLoggers()
       appender.stop()
     }
   }
