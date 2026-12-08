@@ -9,7 +9,7 @@ import org.apache.spark.sql.catalyst.encoders.ExpressionEncoder
 
 object OpenCVUtils {
   private def loadNativeLibrary(): Unit = {
-    new NativeLoader("/nu/pattern/opencv", "OpenCV image transforms")
+    new NativeLoader("/nu/pattern/opencv", "OpenCV image transformation")
       .loadLibraryByName(org.opencv.core.Core.NATIVE_LIBRARY_NAME)
   }
 

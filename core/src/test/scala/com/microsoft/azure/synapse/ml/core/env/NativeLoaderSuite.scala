@@ -48,6 +48,11 @@ class NativeLoaderSuite extends TestBase {
         assert(error.getMessage.contains("x64 compute"))
         assert(error.getMessage.contains("linux/aarch64"))
         assert(error.getCause.isInstanceOf[java.io.FileNotFoundException])
+        assert(error.getSuppressed.exists {
+          case systemError: UnsatisfiedLinkError =>
+            systemError.getMessage.contains("synapseml_nonexistent_test_native")
+          case _ => false
+        })
       }
     }
   }
