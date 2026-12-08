@@ -556,6 +556,18 @@ class TestAccessAnomalyExplain(ExplainTester):
 
 
 class TestAccessAnomaly(unittest.TestCase):
+    def setUp(self):
+        # Since SPARK-47177 (Spark 3.5.2/4.0), explain text includes each cached
+        # query's AQE plan. AccessAnomaly nests cached joins, so the plan text for
+        # separate-tenant explicit feedback exceeds 300M characters and exhausts the
+        # default 1 GB test driver. Bound only that diagnostic text, for every test
+        # in this class so tests merged from master are covered too.
+        plan_length_conf = "spark.sql.maxPlanStringLength"
+        self.addCleanup(
+            spark.conf.set, plan_length_conf, spark.conf.get(plan_length_conf)
+        )
+        spark.conf.set(plan_length_conf, "1000000")
+
     def test_empty_training_data(self):
         empty_training = data_set.training.limit(0)
 
@@ -584,16 +596,6 @@ class TestAccessAnomaly(unittest.TestCase):
                     empty_training.unpersist()
 
     def test_nonempty_training_data_in_both_feedback_and_tenant_modes(self):
-        # Since SPARK-47177 (Spark 3.5.2/4.0), explain text includes each cached
-        # query's AQE plan. AccessAnomaly nests cached joins, so the plan text for
-        # separate-tenant explicit feedback exceeds 300M characters and exhausts the
-        # default 1 GB test driver. Bound only that diagnostic text for this test.
-        plan_length_conf = "spark.sql.maxPlanStringLength"
-        self.addCleanup(
-            spark.conf.set, plan_length_conf, spark.conf.get(plan_length_conf)
-        )
-        spark.conf.set(plan_length_conf, "1000000")
-
         config = AccessAnomalyConfig
         columns = [
             config.default_tenant_col,
