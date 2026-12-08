@@ -25,6 +25,18 @@ case class EmbeddingObject(`object`: String,
 
 case class OpenAIMessage(role: String, content: String, name: Option[String] = None)
 
+case class OpenAIChatFunctionCall(name: String, arguments: String)
+
+case class OpenAIChatToolCall(id: String,
+                              function: OpenAIChatFunctionCall,
+                              `type`: String = "function")
+
+/** Chat Completions message that can carry an assistant tool call or a tool result. */
+case class OpenAIChatMessage(role: String,
+                             content: Option[String] = None,
+                             tool_calls: Option[Seq[OpenAIChatToolCall]] = None,
+                             tool_call_id: Option[String] = None)
+
 case class OpenAIChatChoice(message: OpenAIMessage,
                             index: Long,
                             finish_reason: String)
@@ -105,6 +117,11 @@ private[openai] object OpenAIResponseSchemas {
     StructField("service_tier", StringType),
     StructField("metadata", MapType(StringType, StringType))
   )
+  private val NamedText = new StructType().add("name", StringType)
+  private val ChatToolCalls = ArrayType(new StructType()
+    .add("id", StringType).add("type", StringType)
+    .add("function", NamedText.add("arguments", StringType))
+    .add("custom", NamedText.add("input", StringType)))
 
   lazy val Chat: StructType = {
     val inputUsage = extend(ChatModelResponse.schema, List("usage", "prompt_tokens_details"),
@@ -112,7 +129,8 @@ private[openai] object OpenAIResponseSchemas {
     val usage = extend(inputUsage, List("usage", "completion_tokens_details"), TextTokens)
     val choices = extend(usage, List("choices"),
       StructField("logprobs", new StructType().add("content", TokenProbabilities).add("refusal", TokenProbabilities)))
-    val message = extend(choices, List("choices", "message"), StructField("refusal", StringType))
+    val message = extend(choices, List("choices", "message"),
+      StructField("refusal", StringType), StructField("tool_calls", ChatToolCalls))
     extend(message, Nil, CommonFields: _*)
   }
 
@@ -125,7 +143,9 @@ private[openai] object OpenAIResponseSchemas {
     val output = extend(content, List("output"),
       StructField("id", StringType), StructField("type", StringType), StructField("role", StringType),
       StructField("encrypted_content", StringType),
-      StructField("summary", ArrayType(new StructType().add("type", StringType).add("text", StringType))))
+      StructField("summary", ArrayType(new StructType().add("type", StringType).add("text", StringType))),
+      StructField("phase", StringType), StructField("call_id", StringType), StructField("name", StringType),
+      StructField("arguments", StringType))
     val responseFields = Seq(
       StructField("status", StringType),
       StructField("error", new StructType().add("code", StringType).add("message", StringType)),

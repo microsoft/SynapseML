@@ -11,8 +11,9 @@ import com.microsoft.azure.synapse.ml.services.{HasCognitiveServiceInput, HasInt
 import org.apache.http.entity.{AbstractHttpEntity, ContentType, StringEntity}
 import org.apache.spark.injections.UDFUtils
 import org.apache.spark.ml.ComplexParamsReadable
+import org.apache.spark.ml.param.ParamMap
 import org.apache.spark.ml.util._
-import org.apache.spark.sql.{DataFrame, Dataset, Row, functions => F}
+import org.apache.spark.sql.{Column, DataFrame, Dataset, Row, functions => F}
 import org.apache.spark.sql.types._
 import spray.json.DefaultJsonProtocol._
 import spray.json._
@@ -90,14 +91,16 @@ trait HasOpenAITextParamsExtended extends HasOpenAIModelParams with HasOpenAIRes
 }
 
 class OpenAIChatCompletion(override val uid: String) extends OpenAIServicesBase(uid)
-  with HasOpenAITextParamsExtended with HasMessagesInput with HasCognitiveServiceInput
-  with HasOpenAIFabricHeaders with HasInternalJsonOutputParser
-  with SynapseMLLogging with HasRAIContentFilter with HasTextOutput {
+  with HasOpenAITextParamsExtended with HasOpenAICommonToolParams with HasMessagesInput
+  with HasCognitiveServiceInput with HasOpenAIFabricHeaders with HasInternalJsonOutputParser
+  with SynapseMLLogging with HasRAIContentFilter with HasTextOutput with HasOpenAIToolCallOutput {
   import OpenAIChatCompletion._
 
   logClass(FeatureNames.AiServices.OpenAI)
 
   def this() = this(Identifiable.randomUID("OpenAIChatCompletion"))
+
+  private[openai] def generatedPythonClass: String = pythonClass()
 
   val store: ServiceParam[Boolean] = new ServiceParam[Boolean](
     this, "store", "Whether the provider should store this Chat completion.", isRequired = false)
@@ -138,7 +141,9 @@ class OpenAIChatCompletion(override val uid: String) extends OpenAIServicesBase(
     }
     rejectUnsupportedParams(r, "Chat Completions", reasoning, include, truncation)
     val base = super.getOptionalParams(r) ++ getValueOpt(r, store).map(value => "store" -> value)
-    resolveLogProbParams(resolveStopSequences(resolveMaxTokens(base, "max_completion_tokens")), responses = false)
+    val withLogProbs = resolveLogProbParams(
+      resolveStopSequences(resolveMaxTokens(base, "max_completion_tokens")), responses = false)
+    mergeChatToolPayload(withLogProbs, r)
   }
 
   override protected[openai] def prepareEntity: Row => Option[AbstractHttpEntity] = {
@@ -158,18 +163,46 @@ class OpenAIChatCompletion(override val uid: String) extends OpenAIServicesBase(
 
   override def responseDataType: DataType = OpenAIResponseSchemas.Chat
 
+  override protected def toolCallsExpr(outputCol: String): Column = OpenAIToolColumns.chatToolCalls(outputCol)
+
   private def validatePublicColumnNames(): Unit =
-    OpenAIColumnUtils.validateDistinctColumns(
+    OpenAIColumnUtils.validateDistinctColumns(Seq(
       "messagesCol" -> getMessagesCol,
       "outputCol" -> getOutputCol,
       "errorCol" -> getErrorCol
-    )
+    ) ++ toolCallsOutput.map("toolCallsCol" -> _): _*)
+
+  private def validateChatToolSetup(schema: StructType): Unit = {
+    validateToolSetup()
+    validateToolColumnTypes(schema)
+    strictParallelWarning(get(url).orElse(getDefault(url))).foreach(message => logWarning(message))
+  }
 
   override def transform(dataset: Dataset[_]): DataFrame = {
     transferGlobalParamsToParamMap()
     validatePublicColumnNames()
+    validateChatToolSetup(dataset.schema)
+    val df = dataset.toDF()
+    val result = toolValidationErrorColumn match {
+      case None => transformMessages(df)
+      case Some(validationError) =>
+        // Null an invalid row's messages so shouldSkip prevents its request, then report the row error.
+        val reserved = df.columns.toSet ++ Set(getErrorCol, getOutputCol) ++ toolCallsOutput
+        val errorCol = OpenAIColumnUtils.findUnusedColumnName("openaiToolValidationError")(reserved)
+        val validatedCol = OpenAIColumnUtils.findUnusedColumnName(getMessagesCol + "_validated")(reserved + errorCol)
+        val originalMessages = OpenAIColumnUtils.resolvedColumnName(df, getMessagesCol)
+        val nullMessages = F.lit(null).cast(df.schema(originalMessages).dataType) //scalastyle:ignore null
+        val validatedMessages = F.when(F.col(errorCol).isNull, F.col(originalMessages)).otherwise(nullMessages)
+        val prepared = df.withColumn(errorCol, validationError).withColumn(validatedCol, validatedMessages)
+        val worker = copy(ParamMap.empty).asInstanceOf[OpenAIChatCompletion].setMessagesCol(validatedCol)
+        OpenAIToolValidation.mergeErrors(worker.transformMessages(prepared), getErrorCol, errorCol)
+          .drop(errorCol, validatedCol)
+    }
+    withToolCalls(result, getOutputCol)
+  }
+
+  private def transformMessages(df: DataFrame): DataFrame = {
     logTransform[DataFrame]({
-      val df = dataset.toDF()
       val colsToAvoid = df.schema.fieldNames.toSet ++ Set(getErrorCol, getOutputCol)
       val originalMessagesCol = OpenAIColumnUtils.findUnusedColumnName("originalMessages")(colsToAvoid)
       val validationErrorCol = OpenAIColumnUtils.findUnusedColumnName(
@@ -209,12 +242,13 @@ class OpenAIChatCompletion(override val uid: String) extends OpenAIServicesBase(
         .drop(validationErrorCol)
         .withColumn(getMessagesCol, F.col(originalMessagesCol))
         .drop(originalMessagesCol)
-    }, dataset.columns.length)
+    }, df.columns.length)
   }
 
   override def transformSchema(schema: StructType): StructType = {
     validatePublicColumnNames()
-    super.transformSchema(schema)
+    validateChatToolSetup(schema)
+    withToolCallsSchema(super.transformSchema(schema))
   }
 
   private[openai] def getStringEntity(messages: Seq[Row], optionalParams: Map[String, Any]): StringEntity = {
@@ -239,7 +273,8 @@ class OpenAIChatCompletion(override val uid: String) extends OpenAIServicesBase(
   override private[openai] def isContentFiltered(outputRow: Row): Boolean = {
     val result = ChatModelResponse.makeFromRowConverter(outputRow)
     val firstChoice = result.choices.head
-    Option(firstChoice.message.content).isEmpty
+    // Tool calls carry no message content but are a complete answer.
+    Option(firstChoice.message.content).isEmpty && !OpenAIToolColumns.hasChatToolCalls(outputRow)
   }
 
   override private[openai] def getFilterReason(outputRow: Row): String = {
@@ -529,11 +564,35 @@ object OpenAIChatCompletion extends ComplexParamsReadable[OpenAIChatCompletion] 
         throw new IllegalArgumentException(s"messages[$messageIndex] must be an object")
       }
       validatedRole(message, messageIndex)
+      encodedMessageContent(message, messageIndex)
+      validateToolMessageFields(message, messageIndex)
+    }
+  }
+
+  private def validateToolMessageFields(message: Row, messageIndex: Int): Unit =
+    try toolMessageFields(message) catch {
+      case e: IllegalArgumentException =>
+        throw new IllegalArgumentException(s"messages[$messageIndex] has invalid tool fields: ${e.getMessage}")
+    }
+
+  /** An assistant message that carries tool_calls may omit its content. */
+  private def isToolCallWithoutContent(message: Row): Boolean = {
+    val fields = message.schema.fieldNames
+    val calls = fields.indexOf("tool_calls")
+    val content = fields.indexOf("content")
+    calls >= 0 && !message.isNullAt(calls) && (content < 0 || message.isNullAt(content))
+  }
+
+  private def encodedMessageContent(message: Row, messageIndex: Int): Any = {
+    if (isToolCallWithoutContent(message)) {
+      null // scalastyle:ignore null
+    } else {
       val (fieldIndex, dataType) = contentField(message, messageIndex)
       dataType match {
-        case StringType => validatedStringContent(message, messageIndex, fieldIndex)
+        case StringType =>
+          validatedStringContent(message, messageIndex, fieldIndex)
         case ArrayType(elementType: StructType, _) =>
-          contentItems(message.get(fieldIndex), messageIndex).zipWithIndex.foreach {
+          contentItems(message.get(fieldIndex), messageIndex).zipWithIndex.map {
             case (part, partIndex) =>
               encodedContentPart(part, elementType, messageIndex, partIndex)
           }
@@ -548,26 +607,6 @@ object OpenAIChatCompletion extends ComplexParamsReadable[OpenAIChatCompletion] 
     }
   }
 
-  private def encodedMessageContent(message: Row, messageIndex: Int): Any = {
-    val (fieldIndex, dataType) = contentField(message, messageIndex)
-    dataType match {
-      case StringType =>
-        validatedStringContent(message, messageIndex, fieldIndex)
-      case ArrayType(elementType: StructType, _) =>
-        contentItems(message.get(fieldIndex), messageIndex).zipWithIndex.map {
-          case (part, partIndex) =>
-            encodedContentPart(part, elementType, messageIndex, partIndex)
-        }
-      case ArrayType(_: MapType, _) =>
-        encodedMapBackedContent(message.get(fieldIndex), messageIndex)
-      case ArrayType(other, _) =>
-        throw new IllegalArgumentException(
-          s"Unsupported content part type: ${other.typeName}. Expected struct or map")
-      case other =>
-        throw new IllegalArgumentException(s"Unsupported content type: ${other.typeName}")
-    }
-  }
-
   private def encodedMessageMaps(messages: CollectionSeq[Row]): Seq[Map[String, Any]] = {
     messages.zipWithIndex.map { case (message, messageIndex) =>
       if (message == null) {
@@ -575,12 +614,25 @@ object OpenAIChatCompletion extends ComplexParamsReadable[OpenAIChatCompletion] 
       }
 
       val role = validatedRole(message, messageIndex)
-      Map(
+      (Map(
         "role" -> role,
         "content" -> encodedMessageContent(message, messageIndex)
-      ).filter { case (_, value) => value != null }
+      ) ++ toolMessageFields(message)).filter { case (_, value) => value != null }
     }.toSeq
   }
+
+  // Assistant tool calls and tool results continue a Chat Completions tool-calling turn.
+  private val ToolMessageFields = Seq("tool_calls", "tool_call_id")
+
+  private def toolMessageFields(message: Row): Seq[(String, Any)] =
+    ToolMessageFields.flatMap { name =>
+      val index = message.schema.fieldNames.indexOf(name)
+      if (index < 0 || index >= message.length || message.isNullAt(index)) {
+        None
+      } else {
+        Some(name -> encodeStructuredValue(message.get(index), message.schema.fields(index).dataType))
+      }
+    }
 
   private def structuredMessageValidationError(messages: CollectionSeq[Row]): Option[String] = {
     Option(messages).flatMap { messageRows =>
