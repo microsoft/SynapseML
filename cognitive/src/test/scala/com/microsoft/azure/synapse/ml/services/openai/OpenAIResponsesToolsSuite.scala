@@ -254,7 +254,7 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
 
   test("widened response schema preserves tool, reasoning and usage fields") {
     val row = responseFrame(ToolTestFixtures.MixedResponseJson).collect().head
-    val output = row.getAs[Seq[Row]]("output")
+    val output = row.getAs[scala.collection.Seq[Row]]("output")
     assert(output(1).getAs[String]("encrypted_content") === "encrypted")
     assert(output(1).getAs[Seq[Row]]("summary").head.getAs[String]("text") === "stateless")
     assert(output(2).getAs[String]("phase") === "commentary")
@@ -304,7 +304,7 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
   test("tool calls use the clean shape and replay items stay deterministic") {
     val callsDf = wrappedResponse(ToolTestFixtures.MixedResponseJson)
       .select(OpenAIToolColumns.responsesToolCalls("out").as("calls"))
-    val calls = callsDf.collect().head.getAs[Seq[Row]]("calls")
+    val calls = callsDf.collect().head.getAs[scala.collection.Seq[Row]]("calls")
     assert(calls === Seq(Row("call_a", "get_weather", """{"city":"Seattle"}""")))
     assert(DataType.equalsStructurally(callsDf.schema("calls").dataType, OpenAIToolColumns.ToolCallStructType,
       ignoreNullability = true))
@@ -440,7 +440,7 @@ class OpenAIResponsesToolsSuite extends TransformerFuzzing[OpenAIResponses] {
           F.lit(" done ").as("status"))).as("list_results"))
     def normalized(column: String): Seq[Row] = results.select(OpenAIToolColumns.normalizedToolResults(
       F.col(column), OpenAIToolColumns.toolResultsElement("toolResultsCol", results.schema(column).dataType))
-      .as("r")).collect().head.getAs[Seq[Row]]("r")
+      .as("r")).collect().head.getAs[scala.collection.Seq[Row]]("r").toSeq
     assert(normalized("map_results") === Seq(Row("call_a", """{"temperatureC":20}""", null))) //scalastyle:ignore null
     assert(normalized("number_results") === Seq(Row("call_b", "7.5", null))) //scalastyle:ignore null
     assert(normalized("list_results") === Seq(Row("call_c", "[1,2]", " done ")))

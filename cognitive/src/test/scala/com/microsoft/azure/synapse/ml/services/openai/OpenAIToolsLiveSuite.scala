@@ -48,7 +48,7 @@ class OpenAIToolsLiveSuite extends Flaky with OpenAIAPIKey {
     val asked = prompt.transform(cities).cache()
     val first = asked.collect().map(row => row.getAs[String]("city") -> row).toMap
     first.values.foreach(row => assert(row.getAs[Row](prompt.getErrorCol) == null, row)) //scalastyle:ignore null
-    val seattleCalls = first("Seattle").getAs[Seq[Row]]("tool_calls")
+    val seattleCalls = first("Seattle").getAs[scala.collection.Seq[Row]]("tool_calls")
     assert(seattleCalls.map(_.getAs[String]("name")).contains("get_weather"), first("Seattle"))
     assert(SprayJsonParser(seattleCalls.head.getAs[String]("arguments")).asJsObject.fields.contains("city"))
 
