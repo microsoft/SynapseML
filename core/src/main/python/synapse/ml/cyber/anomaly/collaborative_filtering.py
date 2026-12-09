@@ -370,7 +370,12 @@ class AccessAnomalyModel(Transformer):
         output_format: str = "parquet",
         path_suffix: str = "",
     ) -> "AccessAnomalyModel":
-        """Load model components from their paths, including an optional suffix."""
+        """Load a model written by ``save``.
+
+        Use the same ``output_format`` and ``path_suffix`` that were passed to
+        ``save``. Pass ``path_suffix`` by keyword: it comes after
+        ``output_format`` here but before it in ``save``.
+        """
         metadata_df = spark.read.format(output_format).load(
             os.path.join(path, "metadata_df", path_suffix),
         )

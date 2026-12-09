@@ -760,7 +760,17 @@ class TestAccessAnomaly(unittest.TestCase):
             )
 
     def test_save_and_load_with_path_suffix(self):
-        model = data_set.get_default_access_anomaly_model()
+        config = AccessAnomalyConfig
+        history = data_set.training.select(
+            config.default_tenant_col,
+            config.default_user_col,
+            config.default_res_col,
+        )
+        model = AccessAnomaly(
+            tenantCol=config.default_tenant_col,
+            maxIter=10,
+            historyAccessDf=history,
+        ).fit(data_set.training)
         path_suffix = "batch-7"
 
         with tempfile.TemporaryDirectory() as tmpdirname:
@@ -781,6 +791,12 @@ class TestAccessAnomaly(unittest.TestCase):
                 assert loaded_model.res_col == res_col
                 assert loaded_model.res_vec_col == model.res_vec_col
                 assert loaded_model.output_col == model.output_col
+                assert_frame_equal(
+                    history.orderBy(*history.columns).toPandas(),
+                    loaded_model.user_res_feature_vector_mapping.history_access_df.orderBy(
+                        *history.columns,
+                    ).toPandas(),
+                )
 
                 assert_frame_equal(
                     model.user_mapping_df.orderBy(tenant_col, user_col).toPandas(),
@@ -833,8 +849,9 @@ class TestAccessAnomaly(unittest.TestCase):
                     inter_test_scored_tag.toPandas(),
                 )
             finally:
-                loaded_model.user_mapping_df.unpersist()
-                loaded_model.res_mapping_df.unpersist()
+                for m in (model, loaded_model):
+                    m.user_mapping_df.unpersist()
+                    m.res_mapping_df.unpersist()
 
     def test_enrich_and_normalize(self):
         training = Dataset.create_new_training(1.0).cache()
