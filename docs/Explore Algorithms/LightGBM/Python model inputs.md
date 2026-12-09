@@ -12,7 +12,7 @@ A LightGBM text model can be imported into SynapseML. Its inputs still need the
 look up categorical strings or reconstruct your preprocessing pipeline.
 
 The examples below use a synthetic regression model trained by Python LightGBM
-3.3.5 and loaded by lightgbmlib 3.3.510, the native library used by this SynapseML
+3.3.5 and loaded by lightgbmlib 4.7.0, the native library used by this SynapseML
 version. Other version pairs require their own checks. This is an input
 preparation example, not a guarantee that arbitrary Python and native releases
 are interchangeable.
