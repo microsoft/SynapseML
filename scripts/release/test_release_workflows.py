@@ -2,6 +2,7 @@
 # Licensed under the MIT License.
 
 from pathlib import Path
+import re
 
 import pytest
 import yaml
@@ -178,9 +179,8 @@ def test_release_prs_use_a_scoped_app_token_before_writing_remote_refs(
     assert positions[write_step] < positions[pr_step]
     token = steps[positions["Create release PR token"]]
     assert token["id"] == "release-app"
-    assert token["uses"] == (
-        "actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1"
-    )
+    # Dependabot updates this pin, so require an immutable commit SHA, not one release.
+    assert re.fullmatch(r"actions/create-github-app-token@[0-9a-f]{40}", token["uses"])
     assert token["with"] == {
         "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
         "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
