@@ -9,6 +9,46 @@ class RankingEvaluatorSpec extends TestBase {
 
   import spark.implicits._
 
+  test("documented metrics evaluate through the public API") {
+    val df = Seq((Array(1, 2, 3), Array(1, 3)))
+      .toDF("prediction", "label")
+
+    val evaluator = new RankingEvaluator()
+      .setK(2)
+      .setNItems(3)
+    val metrics = evaluator.getMetricsMap(df)
+    val metricsInMap = Seq("ndcgAt", "map", "mapk", "precisionAtk", "recallAtK", "diversityAtK",
+      "maxDiversity", "mrr", "fcp")
+
+    metricsInMap.foreach { metricName =>
+      assert(evaluator.setMetricName(metricName).evaluate(df) == metrics(metricName))
+    }
+
+    val expectedMapAtTwo = (1.0 + 0.0) / 2.0
+    assert(evaluator.setMetricName("mapk").evaluate(df) == expectedMapAtTwo)
+  }
+
+  test("metric names survive save and load") {
+    val df = Seq((Array(1, 2, 3), Array(1, 3)))
+      .toDF("prediction", "label")
+
+    Seq("precisionAtk", "mapk").foreach { metricName =>
+      val path = tmpDir.resolve(metricName).toString
+      val evaluator = new RankingEvaluator()
+        .setK(2)
+        .setNItems(3)
+        .setMetricName(metricName)
+
+      evaluator.write.overwrite().save(path)
+
+      val loaded = RankingEvaluator.load(path)
+      assert(loaded.getMetricName == metricName)
+      assert(loaded.getK == 2)
+      assert(loaded.getNItems == 3)
+      assert(loaded.evaluate(df) == evaluator.evaluate(df))
+    }
+  }
+
   test("testAllTrue") {
     val df = Seq((Array(1, 2, 3), Array(1, 2, 3)))
       .toDF("prediction", "label")
