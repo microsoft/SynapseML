@@ -188,7 +188,7 @@ class RankingTrainValidationSplit(override val uid: String) extends Estimator[Ra
     val ratingField = "__ranking_split_rating"
     val hasRating = dataset.columns.contains(getRatingCol)
     val entryFields = Seq(
-      rand().as(orderField),
+      xxhash64(lit($(seed)), col(getUserCol), col(getItemCol)).as(orderField),
       col(getItemCol).as(itemField)
     ) ++ (if (hasRating) Seq(col(getRatingCol).as(ratingField)) else Seq.empty)
 

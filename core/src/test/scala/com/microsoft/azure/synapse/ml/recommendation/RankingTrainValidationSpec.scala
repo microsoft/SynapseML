@@ -4,8 +4,10 @@
 package com.microsoft.azure.synapse.ml.recommendation
 
 import com.microsoft.azure.synapse.ml.core.test.fuzzing.{EstimatorFuzzing, TestObject, TransformerFuzzing}
+import org.apache.spark.ml.param.ParamMap
 import org.apache.spark.ml.recommendation.ALSModel
 import org.apache.spark.ml.util.MLReadable
+import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.types.{DoubleType, StringType}
 
 class RankingTrainValidationSplitSpec extends RankingTestBase with EstimatorFuzzing[RankingTrainValidationSplit] {
@@ -68,6 +70,58 @@ class RankingTrainValidationSplitSpec extends RankingTestBase with EstimatorFuzz
     val recombinedInteractions = interactionParts.reduce(_.unionByName(_))
     assert(recombinedInteractions.exceptAll(stringInteractions).count() == 0)
     assert(stringInteractions.exceptAll(recombinedInteractions).count() == 0)
+  }
+
+  test("splitDF uses the configured seed") {
+    import spark.implicits._
+    val ratings = (for {
+      user <- 1 to 8
+      item <- 1 to 32
+    } yield (user, item, user.toDouble + item)).toDF("user", "item", "rating")
+    val coalescedRatings = ratings.coalesce(1).cache()
+    val repartitionedRatings = ratings.repartition(4).cache()
+    val reverseOrderedRatings = ratings.orderBy($"item".desc, $"user".desc).coalesce(1).cache()
+    try {
+      Seq(coalescedRatings, repartitionedRatings, reverseOrderedRatings).foreach(_.count())
+      val splitter = new RankingTrainValidationSplit()
+        .setUserCol("user")
+        .setItemCol("item")
+        .setRatingCol("rating")
+        .setTrainRatio(0.75)
+        .setSeed(2936L)
+
+      def sortedRows(parts: Array[DataFrame]): Seq[Seq[Row]] = {
+        parts.map(_.orderBy("user", "item", "rating").collect().toSeq).toSeq
+      }
+
+      def assertSplitIntegrity(input: DataFrame, parts: Array[DataFrame]): Unit = {
+        val Array(training, validation) = parts
+        val recombined = training.unionByName(validation)
+        assert(training.intersect(validation).count() == 0)
+        assert(recombined.exceptAll(input).count() == 0)
+        assert(input.exceptAll(recombined).count() == 0)
+      }
+
+      val coalescedParts = splitter.splitDF(coalescedRatings)
+      val repartitionedParts = splitter.splitDF(repartitionedRatings)
+      val reverseOrderedParts = splitter.splitDF(reverseOrderedRatings)
+      val expectedRows = sortedRows(coalescedParts)
+
+      assert(expectedRows == sortedRows(splitter.splitDF(coalescedRatings)))
+      assert(expectedRows == sortedRows(repartitionedParts))
+      assert(expectedRows == sortedRows(reverseOrderedParts))
+      assertSplitIntegrity(coalescedRatings, coalescedParts)
+      assertSplitIntegrity(repartitionedRatings, repartitionedParts)
+      assertSplitIntegrity(reverseOrderedRatings, reverseOrderedParts)
+
+      val differentSeedParts = splitter.copy(ParamMap.empty).setSeed(-2936L).splitDF(coalescedRatings)
+      // With 8 users and 32 items each, equal 75% training subsets for both seeds are negligibly likely.
+      assert(sortedRows(coalescedParts).head != sortedRows(differentSeedParts).head)
+    } finally {
+      coalescedRatings.unpersist()
+      repartitionedRatings.unpersist()
+      reverseOrderedRatings.unpersist()
+    }
   }
 
   override def testObjects(): Seq[TestObject[RankingTrainValidationSplit]] = {
