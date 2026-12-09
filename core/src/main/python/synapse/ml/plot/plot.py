@@ -13,6 +13,7 @@ from pyspark.sql import DataFrame
 import warnings
 import numpy as np
 import itertools
+from pandas.api.types import is_numeric_dtype
 
 
 def confusionMatrix(df, y_col, y_hat_col, labels):
@@ -24,8 +25,23 @@ def confusionMatrix(df, y_col, y_hat_col, labels):
 
     y, y_hat = df[y_col], df[y_hat_col]
     accuracy = np.mean([1.0 if pred == true else 0.0 for (pred, true) in zip(y_hat, y)])
-    cm = confusion_matrix(y, y_hat)
-    cmn = cm.astype("float") / cm.sum(axis=1)[:, np.newaxis]
+    class_indices = list(range(len(labels)))
+    if (
+        is_numeric_dtype(y)
+        and is_numeric_dtype(y_hat)
+        and set(y).union(y_hat).issubset(class_indices)
+    ):
+        # Indexed label columns: keep a row and column for every label.
+        cm = confusion_matrix(y, y_hat, labels=class_indices)
+    else:
+        cm = confusion_matrix(y, y_hat)
+    row_sums = cm.sum(axis=1)[:, np.newaxis]
+    cmn = np.divide(
+        cm,
+        row_sums,
+        out=np.zeros_like(cm, dtype=float),
+        where=row_sums != 0,
+    )
     plt.text(
         -0.3,
         -0.55,
