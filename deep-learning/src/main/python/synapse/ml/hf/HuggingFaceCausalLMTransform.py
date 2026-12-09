@@ -190,8 +190,19 @@ class HuggingFaceCausalLM(
         self.setParams(**kwargs)
 
     @keyword_only
-    def setParams(self):
-        kwargs = self._input_kwargs
+    def setParams(
+        self,
+        modelName=None,
+        inputCol=None,
+        outputCol=None,
+        task=None,
+        cachePath=None,
+        deviceMap=None,
+        torchDtype=None,
+    ):
+        kwargs = self._input_kwargs.copy()
+        if "task" in kwargs:
+            self.setTask(kwargs.pop("task"))
         return self._set(**kwargs)
 
     def setModelName(self, value):

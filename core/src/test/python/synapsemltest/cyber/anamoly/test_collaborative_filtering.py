@@ -556,6 +556,18 @@ class TestAccessAnomalyExplain(ExplainTester):
 
 
 class TestAccessAnomaly(unittest.TestCase):
+    def setUp(self):
+        # Since SPARK-47177 (Spark 3.5.2/4.0), explain text includes each cached
+        # query's AQE plan. AccessAnomaly nests cached joins, so the plan text for
+        # separate-tenant explicit feedback exceeds 300M characters and exhausts the
+        # default 1 GB test driver. Bound only that diagnostic text, for every test
+        # in this class so tests merged from master are covered too.
+        plan_length_conf = "spark.sql.maxPlanStringLength"
+        self.addCleanup(
+            spark.conf.set, plan_length_conf, spark.conf.get(plan_length_conf)
+        )
+        spark.conf.set(plan_length_conf, "1000000")
+
     def test_empty_training_data(self):
         empty_training = data_set.training.limit(0)
 
@@ -584,16 +596,6 @@ class TestAccessAnomaly(unittest.TestCase):
                     empty_training.unpersist()
 
     def test_nonempty_training_data_in_both_feedback_and_tenant_modes(self):
-        # Since SPARK-47177 (Spark 3.5.2/4.0), explain text includes each cached
-        # query's AQE plan. AccessAnomaly nests cached joins, so the plan text for
-        # separate-tenant explicit feedback exceeds 300M characters and exhausts the
-        # default 1 GB test driver. Bound only that diagnostic text for this test.
-        plan_length_conf = "spark.sql.maxPlanStringLength"
-        self.addCleanup(
-            spark.conf.set, plan_length_conf, spark.conf.get(plan_length_conf)
-        )
-        spark.conf.set(plan_length_conf, "1000000")
-
         config = AccessAnomalyConfig
         columns = [
             config.default_tenant_col,
@@ -655,6 +657,62 @@ class TestAccessAnomaly(unittest.TestCase):
                             )
                         )
                         self.assertLess(min(scores), max(scores))
+                finally:
+                    if model is not None:
+                        model.user_mapping_df.unpersist()
+                        model.res_mapping_df.unpersist()
+                    training.unpersist()
+
+    def test_zero_complement_factor_in_both_tenant_modes(self):
+        config = AccessAnomalyConfig
+        columns = [
+            config.default_tenant_col,
+            config.default_user_col,
+            config.default_res_col,
+            config.default_likelihood_col,
+        ]
+        rows = [
+            (
+                f"t{tenant}",
+                f"u{user}",
+                f"r{resource}",
+                float(1 + (user * 7 + resource * 3) % 13),
+            )
+            for tenant, user, resource in product(range(2), range(4), range(4))
+            if (user + resource) % 4 != 0
+        ]
+        training = spark.createDataFrame(rows, columns)
+
+        for separate_tenants in (False, True):
+            with self.subTest(separate_tenants=separate_tenants):
+                model = None
+                try:
+                    model = AccessAnomaly(
+                        separateTenants=separate_tenants,
+                        applyImplicitCf=False,
+                        complementsetFactor=0,
+                        rankParam=2,
+                        maxIter=2,
+                    ).fit(training)
+                    model.preserve_history = False
+                    scored = (
+                        model.transform(training)
+                        .select(*columns[:3], config.default_output_col)
+                        .collect()
+                    )
+
+                    self.assertEqual(len(scored), len(rows))
+                    self.assertEqual(
+                        {tuple(row[:3]) for row in scored},
+                        {row[:3] for row in rows},
+                    )
+                    self.assertTrue(
+                        all(
+                            row[config.default_output_col] is not None
+                            and isfinite(row[config.default_output_col])
+                            for row in scored
+                        )
+                    )
                 finally:
                     if model is not None:
                         model.user_mapping_df.unpersist()

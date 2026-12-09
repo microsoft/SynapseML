@@ -71,6 +71,8 @@ private[ai] object AIPromptOutput {
     case "usageCol" => prompt.isSet(prompt.usageCol)
     case "rawResponseCol" => prompt.isSet(prompt.rawResponseCol)
     case "responseIdCol" => prompt.responseIdEnabled
+    // AIPrompt rejects tool settings, so the inherited uid-based default must not affect recovery identity.
+    case "toolCallsCol" => prompt.isSet(prompt.toolCallsCol)
     case _ => true
   }
 

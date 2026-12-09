@@ -246,9 +246,12 @@ class VerifyBoundedRequests extends TestBase {
               frame.getMethodName == "awaitTermination"))
         }
         consumer.interrupt()
-        consumer.join(5000)
+        consumer.join(10000)
         assert(!consumer.isAlive && failure.get().isInstanceOf[TimeoutException])
-        assert(failure.get().getSuppressed.exists(_.isInstanceOf[InterruptedException]))
+        val cleanup = failure.get().getSuppressed.headOption.getOrElse(fail(s"No cleanup failure on ${failure.get()}"))
+        assert(cleanup.isInstanceOf[IllegalStateException], s"Expected worker shutdown failure, got $cleanup")
+        assert(cleanup.getMessage.contains("workers did not stop"))
+        assert(cleanup.getSuppressed.exists(_.isInstanceOf[InterruptedException]))
         assert(interrupted.get(), "Worker draining lost the caller's cancellation flag")
       } finally {
         release.release()

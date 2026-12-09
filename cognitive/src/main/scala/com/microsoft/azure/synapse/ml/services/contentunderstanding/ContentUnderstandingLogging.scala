@@ -3,7 +3,7 @@
 
 package com.microsoft.azure.synapse.ml.services.contentunderstanding
 
-import com.microsoft.azure.synapse.ml.io.http.AsyncClient
+import com.microsoft.azure.synapse.ml.io.http.RequestCancellation
 import org.apache.spark.internal.Logging
 
 import java.util.concurrent.TimeUnit
@@ -35,7 +35,7 @@ private[contentunderstanding] object ContentUnderstandingLogging extends Logging
     }
   }
 
-  private def taskDescription: String = AsyncClient.currentTaskContext.map(task =>
+  private def taskDescription: String = RequestCancellation.current.task.map(task =>
     s"stageId=${task.stageId()} partitionId=${task.partitionId()} taskAttemptId=${task.taskAttemptId()}")
     .getOrElse("taskContext=unavailable")
 
