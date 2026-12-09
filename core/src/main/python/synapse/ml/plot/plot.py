@@ -36,8 +36,14 @@ def confusionMatrix(df, y_col, y_hat_col, labels):
     observed = set(y).union(y_hat)
     class_indices = list(range(len(labels)))
     if observed.issubset(set(labels)):
-        # Labels are the class values themselves: keep the caller's order.
-        cm = confusion_matrix(y, y_hat, labels=list(labels))
+        # Labels are the class values themselves: match them by value, in order.
+        # Positions keep mixed-type labels away from scikit-learn's label checks.
+        positions = {label: i for i, label in enumerate(labels)}
+        cm = confusion_matrix(
+            [positions[value] for value in y],
+            [positions[value] for value in y_hat],
+            labels=class_indices,
+        )
     elif (
         is_numeric_dtype(y)
         and is_numeric_dtype(y_hat)

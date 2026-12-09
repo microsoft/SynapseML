@@ -126,6 +126,13 @@ class ConfusionMatrixTest(unittest.TestCase):
                 ["dog", "bird", "cat"],
                 [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.5, 0.0, 0.5]],
             ),
+            # Mixed-type labels must not reach scikit-learn as one label array.
+            "mixed": (
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [0, 1, "other"],
+                [[0.5, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]],
+            ),
         }
         for name, (label, prediction, labels, expected) in cases.items():
             with self.subTest(name):
