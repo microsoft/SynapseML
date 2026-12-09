@@ -260,7 +260,10 @@ private[openai] object OpenAIPromptTools {
       "tool results must answer every tool call exactly once; " +
         s"missing: ${missing.mkString(", ")}; unknown: ${unknown.mkString(", ")}")
     val history = messages.map { message =>
-      OpenAIPromptChatMessage(message.getAs[String]("role"), message.getAs[Seq[Map[String, String]]]("content"))
+      // Spark 4.1 Rows can carry mutable collections; the case class needs immutable ones.
+      val content = Option(message.getAs[scala.collection.Seq[scala.collection.Map[String, String]]]("content"))
+        .map(_.map(_.toMap).toSeq).orNull
+      OpenAIPromptChatMessage(message.getAs[String]("role"), content)
     }
     val customTools = customToolNames(toolsJson)
     val assistant = OpenAIPromptChatMessage("assistant", null, //scalastyle:ignore null

@@ -293,4 +293,17 @@ class OpenAIPromptToolsSuite extends TestBase {
     assert(rowError(Seq(call(" ", "get_weather", "{}")), results).contains("without a call_id"))
     assert(OpenAIPromptTools.chatTurn(null, calls, results, tools) === ((null, null))) //scalastyle:ignore null
   }
+
+  test("Chat continuation accepts the mutable collections Spark 4.1 Rows can carry") {
+    val mutableContent = scala.collection.mutable.ArraySeq[scala.collection.Map[String, String]](
+      scala.collection.mutable.Map("type" -> "text", "text" -> "Weather in Seattle?"))
+    val user = new GenericRowWithSchema(Array[Any]("user", mutableContent, null), //scalastyle:ignore null
+      Encoders.product[OpenAICompositeMessage].schema)
+    val calls = Seq(call("call_a", "get_weather", """{"city":"Seattle"}"""))
+    val results = Seq(ToolTestFixtures.toolResult("call_a", "20"))
+    val tools = """[{"type":"function","name":"get_weather","parameters":{"type":"object"}}]"""
+    val rebuilt = OpenAIPromptTools.chatTurnMessages(Seq(user), calls, results, tools)
+    assert(rebuilt.map(_.role) === Seq("user", "assistant", "tool"))
+    assert(rebuilt.head.content === Seq(Map("type" -> "text", "text" -> "Weather in Seattle?")))
+  }
 }
