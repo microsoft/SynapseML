@@ -114,6 +114,21 @@ def test_huggingface_causal_lm_params_adversarial(operation, params):
     assert_params(stage, params)
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["modelName", "inputCol", "outputCol", "cachePath", "deviceMap", "torchDtype"],
+)
+def test_none_leaves_param_unset(name):
+    assert not HuggingFaceCausalLM(**{name: None}).isSet(name)
+
+    stage = HuggingFaceCausalLM(**{name: PARAM_VALUES[name]})
+    setter = getattr(stage, GETTERS[name].replace("get", "set", 1))
+
+    assert setter(None) is stage
+    assert not stage.isSet(name)
+    assert getattr(stage, GETTERS[name])() is None
+
+
 @pytest.fixture(scope="module")
 def spark():
     from synapse.ml.core.init_spark import init_spark
@@ -190,6 +205,27 @@ def test_loaded_stage_generates_like_original(spark, tiny_model_path, tmp_path):
 
     loaded = save_and_load(stage, str(tmp_path / "stage"))
 
+    assert run_completion(spark, loaded) == run_completion(spark, stage)
+
+
+@pytest.mark.parametrize("via", ["constructor", "setters"])
+def test_explicit_none_params_round_trip(spark, tiny_model_path, tmp_path, via):
+    params = dict(
+        modelName=tiny_model_path,
+        inputCol="prompt",
+        outputCol="result",
+        task="completion",
+    )
+    if via == "constructor":
+        stage = HuggingFaceCausalLM(cachePath=None, deviceMap=None, **params)
+    else:
+        stage = HuggingFaceCausalLM(**params).setCachePath(None).setDeviceMap(None)
+    stage.setModelParam(max_new_tokens=1)
+
+    loaded = save_and_load(stage, str(tmp_path / "stage"))
+
+    assert loaded.getCachePath() is None
+    assert loaded.getDeviceMap() is None
     assert run_completion(spark, loaded) == run_completion(spark, stage)
 
 

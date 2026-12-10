@@ -190,25 +190,33 @@ class HuggingFaceCausalLM(
         deviceMap=None,
         torchDtype=None,
     ):
-        kwargs = self._input_kwargs.copy()
+        # None means "not set"; a stored None saves as null and load() rejects it.
+        kwargs = {k: v for k, v in self._input_kwargs.items() if v is not None}
         if "task" in kwargs:
             self.setTask(kwargs.pop("task"))
         return self._set(**kwargs)
 
+    def _set_or_clear(self, name, value):
+        """Sets the param, or clears it when value is None (see setParams)."""
+        if value is None:
+            self.clear(self.getParam(name))
+            return self
+        return self._set(**{name: value})
+
     def setModelName(self, value):
-        return self._set(modelName=value)
+        return self._set_or_clear("modelName", value)
 
     def getModelName(self):
         return self.getOrDefault(self.modelName)
 
     def setInputCol(self, value):
-        return self._set(inputCol=value)
+        return self._set_or_clear("inputCol", value)
 
     def getInputCol(self):
         return self.getOrDefault(self.inputCol)
 
     def setOutputCol(self, value):
-        return self._set(outputCol=value)
+        return self._set_or_clear("outputCol", value)
 
     def getOutputCol(self):
         return self.getOrDefault(self.outputCol)
@@ -239,19 +247,19 @@ class HuggingFaceCausalLM(
         return self.getOrDefault(self.task)
 
     def setCachePath(self, value):
-        return self._set(cachePath=value)
+        return self._set_or_clear("cachePath", value)
 
     def getCachePath(self):
         return self.getOrDefault(self.cachePath)
 
     def setDeviceMap(self, value):
-        return self._set(deviceMap=value)
+        return self._set_or_clear("deviceMap", value)
 
     def getDeviceMap(self):
         return self.getOrDefault(self.deviceMap)
 
     def setTorchDtype(self, value):
-        return self._set(torchDtype=value)
+        return self._set_or_clear("torchDtype", value)
 
     def getTorchDtype(self):
         return self.getOrDefault(self.torchDtype)
