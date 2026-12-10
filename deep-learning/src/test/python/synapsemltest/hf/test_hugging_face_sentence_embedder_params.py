@@ -64,6 +64,44 @@ def test_predict_batch_fn_uses_cuda_default_without_tensorrt_check_error(
     assert devices == ["cuda"]
 
 
+@pytest.mark.parametrize(
+    ("runtime", "uses_tensorrt"),
+    [("", False), ("rt", False), ("tensorrt", True)],
+    ids=["empty", "rt", "tensorrt"],
+)
+def test_predict_batch_fn_uses_tensorrt_only_for_tensorrt_runtime(
+    monkeypatch, runtime, uses_tensorrt
+):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    embedder_module = importlib.import_module(
+        "synapse.ml.hf.HuggingFaceSentenceEmbedder"
+    )
+    monkeypatch.setattr(embedder_module, "model", None, raising=False)
+    devices = []
+
+    class FakeSentenceTransformer:
+        def __init__(self, _model_name, device):
+            devices.append(device)
+
+        def eval(self):
+            return self
+
+    sentence_transformers = types.ModuleType("sentence_transformers")
+    sentence_transformers.SentenceTransformer = FakeSentenceTransformer
+    monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
+    # None in sys.modules makes "import tensorrt" raise ImportError.
+    monkeypatch.setitem(sys.modules, "tensorrt", None)
+    embedder = HuggingFaceSentenceEmbedder(modelName="test/model")
+    embedder.set(embedder.runtime, runtime)
+
+    if uses_tensorrt:
+        with pytest.raises(ImportError):
+            embedder._predict_batch_fn()
+    else:
+        assert callable(embedder._predict_batch_fn())
+    assert devices == ["cuda"]
+
+
 def test_runtime_setter_stores_cpu_and_returns_self(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     embedder = HuggingFaceSentenceEmbedder(runtime="cpu")
