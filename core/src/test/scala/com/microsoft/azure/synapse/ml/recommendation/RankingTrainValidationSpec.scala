@@ -124,6 +124,42 @@ class RankingTrainValidationSplitSpec extends RankingTestBase with EstimatorFuzz
     }
   }
 
+  test("splitDF varies repeated user-item ratings by seed") {
+    import spark.implicits._
+    val ratings = (1 to 20).map(rating => (1, 1, rating.toDouble)).toDF("user", "item", "rating")
+    val coalescedRatings = ratings.coalesce(1).cache()
+    val repartitionedRatings = ratings.repartition(4).cache()
+    val reverseOrderedRatings = ratings.orderBy($"rating".desc).coalesce(1).cache()
+    try {
+      Seq(coalescedRatings, repartitionedRatings, reverseOrderedRatings).foreach(_.count())
+      val splitter = new RankingTrainValidationSplit()
+        .setUserCol("user")
+        .setItemCol("item")
+        .setRatingCol("rating")
+        .setTrainRatio(0.75)
+
+      val topRatings = (16 to 20).map(_.toDouble).toSet
+      val validationRatingsBySeed = (0L to 9L).map { seed =>
+        splitter.setSeed(seed).splitDF(coalescedRatings)(1)
+          .select("rating").as[Double].collect().toSet
+      }
+      assert(validationRatingsBySeed.exists(_.exists(rating => !topRatings.contains(rating))))
+
+      def sortedRows(parts: Array[DataFrame]): Seq[Seq[Row]] = {
+        parts.map(_.orderBy("user", "item", "rating").collect().toSeq).toSeq
+      }
+
+      splitter.setSeed(0L)
+      val expectedRows = sortedRows(splitter.splitDF(coalescedRatings))
+      assert(expectedRows == sortedRows(splitter.splitDF(repartitionedRatings)))
+      assert(expectedRows == sortedRows(splitter.splitDF(reverseOrderedRatings)))
+    } finally {
+      coalescedRatings.unpersist()
+      repartitionedRatings.unpersist()
+      reverseOrderedRatings.unpersist()
+    }
+  }
+
   override def testObjects(): Seq[TestObject[RankingTrainValidationSplit]] = {
     List(new TestObject(rankingTrainValidationSplit, transformedDf))
   }
