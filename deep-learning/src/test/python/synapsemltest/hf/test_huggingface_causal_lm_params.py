@@ -2,6 +2,7 @@
 # Licensed under the MIT License. See LICENSE in project root for information.
 
 import pytest
+import torch
 
 from synapse.ml.hf import HuggingFaceCausalLM
 
@@ -242,3 +243,25 @@ def test_device_map_and_torch_dtype_reach_from_pretrained(
     else:
         with pytest.raises(Exception, match=error):
             run_completion(spark, stage)
+
+
+def test_completion_moves_inputs_to_model_device(tiny_model_path):
+    from transformers import AutoTokenizer
+
+    # meta stands in for an accelerator, such as a model loaded with deviceMap="cuda".
+    class RecordingModel:
+        device = torch.device("meta")
+
+        def generate(self, input_ids, **kwargs):
+            self.input_device = input_ids.device
+            return [[2, 3, 4]]
+
+    model = RecordingModel()
+    stage = HuggingFaceCausalLM(task="completion")
+
+    result = stage._predict_single_completion(
+        "Spark is", model, AutoTokenizer.from_pretrained(tiny_model_path)
+    )
+
+    assert model.input_device == model.device
+    assert result == "Spark is fast"

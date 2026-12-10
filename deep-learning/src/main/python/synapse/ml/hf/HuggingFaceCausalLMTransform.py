@@ -270,7 +270,7 @@ class HuggingFaceCausalLM(
 
     def _predict_single_completion(self, prompt, model, tokenizer):
         param = self.getModelParam().get_param()
-        inputs = tokenizer(prompt, return_tensors="pt").input_ids
+        inputs = tokenizer(prompt, return_tensors="pt").input_ids.to(model.device)
         outputs = model.generate(inputs, **param)
         decoded_output = tokenizer.batch_decode(outputs, skip_special_tokens=True)[0]
         return decoded_output
