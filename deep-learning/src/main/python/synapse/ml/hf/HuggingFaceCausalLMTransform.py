@@ -42,25 +42,19 @@ class _PeekableIterator:
             return self._cache[:n]
 
 
-class _ModelParam:
-    def __init__(self, **kwargs):
-        self.param = {}
-        self.param.update(kwargs)
-
+# These are dicts so that save() can write them as JSON. The modelParam and
+# modelConfig type converters restore them from the plain dicts that load() reads.
+class _ModelParam(dict):
     def get_param(self):
-        return self.param
+        return self
 
 
-class _ModelConfig:
-    def __init__(self, **kwargs):
-        self.config = {}
-        self.config.update(kwargs)
-
+class _ModelConfig(dict):
     def get_config(self):
-        return self.config
+        return self
 
     def set_config(self, **kwargs):
-        self.config.update(kwargs)
+        self.update(kwargs)
 
 
 def broadcast_model(cachePath, modelConfig):
@@ -132,11 +126,13 @@ class HuggingFaceCausalLM(
         Params._dummy(),
         "modelParam",
         "Model Parameters, passed to .generate(). For more details, check https://huggingface.co/docs/transformers/en/main_classes/text_generation#transformers.GenerationConfig",
+        typeConverter=_ModelParam,
     )
     modelConfig = Param(
         Params._dummy(),
         "modelConfig",
         "Model configuration, passed to AutoModelForCausalLM.from_pretrained(). For more details, check https://huggingface.co/docs/transformers/en/model_doc/auto#transformers.AutoModelForCausalLM",
+        typeConverter=_ModelConfig,
     )
     cachePath = Param(
         Params._dummy(),
@@ -147,13 +143,13 @@ class HuggingFaceCausalLM(
     deviceMap = Param(
         Params._dummy(),
         "deviceMap",
-        "Specifies a model parameter for the device map. It can also be set with modelParam. Commonly used values include 'auto', 'cuda', or 'cpu'. You may want to check your model documentation for device map",
+        "Specifies a model parameter for the device map. It can also be set with modelConfig; if both are set, this value is used. Commonly used values include 'auto', 'cuda', or 'cpu'. You may want to check your model documentation for device map",
         typeConverter=TypeConverters.toString,
     )
     torchDtype = Param(
         Params._dummy(),
         "torchDtype",
-        "Specifies a model parameter for the torch dtype. It can be set with modelParam. The most commonly used value is 'auto'. You may want to check your model documentation for torch dtype.",
+        "Specifies a model parameter for the torch dtype. It can also be set with modelConfig; if both are set, this value is used. The most commonly used value is 'auto'. You may want to check your model documentation for torch dtype.",
         typeConverter=TypeConverters.toString,
     )
 
@@ -263,6 +259,15 @@ class HuggingFaceCausalLM(
     def getBCObject(self):
         return self.bcObject
 
+    def _from_pretrained_config(self):
+        """modelConfig plus deviceMap and torchDtype, which take precedence when set."""
+        config = _ModelConfig(self.getModelConfig())
+        if self.getDeviceMap() is not None:
+            config["device_map"] = self.getDeviceMap()
+        if self.getTorchDtype() is not None:
+            config["torch_dtype"] = self.getTorchDtype()
+        return config
+
     def _predict_single_completion(self, prompt, model, tokenizer):
         param = self.getModelParam().get_param()
         inputs = tokenizer(prompt, return_tensors="pt").input_ids
@@ -306,7 +311,7 @@ class HuggingFaceCausalLM(
             tokenizer = lc_object.tokenizer
         else:
             model_name = self.getModelName()
-            model_config = self.getModelConfig().get_config()
+            model_config = self._from_pretrained_config()
             model = AutoModelForCausalLM.from_pretrained(model_name, **model_config)
             tokenizer = AutoTokenizer.from_pretrained(model_name)
 
@@ -328,7 +333,9 @@ class HuggingFaceCausalLM(
 
     def _transform(self, dataset):
         if self.getCachePath():
-            bc_object = broadcast_model(self.getCachePath(), self.getModelConfig())
+            bc_object = broadcast_model(
+                self.getCachePath(), self._from_pretrained_config()
+            )
         else:
             bc_object = None
         input_schema = dataset.schema
