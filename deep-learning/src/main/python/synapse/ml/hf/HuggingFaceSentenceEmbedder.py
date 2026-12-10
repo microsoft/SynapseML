@@ -232,7 +232,7 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
         return predict
 
     # Method to apply the transformation to the dataset
-    def _transform(self, dataset, spark):
+    def _transform(self, dataset):
         """
         Apply the transformation to the input dataset.
         """
@@ -240,20 +240,29 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
         output_col = self.getOutputCol()
 
         size = dataset.count()
-        self.setRowCount(size)
+        stage = self
+        if size < self.NUM_OPT_ROWS or not torch.cuda.is_available():
+            # Use the CPU for this call only, so the stage keeps its runtime.
+            stage = self.copy({self.runtime: "cpu"})
         if size >= self.NUM_OPT_ROWS:
             df = dataset.take(self.NUM_OPT_ROWS)
-            self.optData = [row[input_col] for row in df]
+            stage.optData = [row[input_col] for row in df]
 
         encode = predict_batch_udf(
-            self._predict_batch_fn,
+            stage._predict_batch_fn,
             return_type=ArrayType(FloatType()),
             batch_size=self.getBatchSize(),
         )
         return dataset.withColumn(output_col, encode(input_col))
 
-    def transform(self, dataset, spark=None):
+    def transform(self, dataset, params=None, spark=None):
         """
-        Public method to transform the dataset.
+        Public method to transform the dataset. Values in ``params`` override the
+        stage's params for this call only.
+
+        ``spark`` is unused and kept for compatibility. For the same reason, a
+        second positional argument that isn't a dict is ignored.
         """
-        return self._transform(dataset, spark)
+        if not isinstance(params, dict):
+            params = None
+        return super(HuggingFaceSentenceEmbedder, self).transform(dataset, params)

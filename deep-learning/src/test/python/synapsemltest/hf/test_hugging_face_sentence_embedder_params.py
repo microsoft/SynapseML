@@ -149,7 +149,7 @@ def test_runtime_setter_validates_and_preserves_state(monkeypatch, value, is_val
         assert embedder.getRuntime() == "cpu"
 
 
-RUNTIME_IDS = {"cpu": 0.0, "cuda": 1.0}
+RUNTIME_IDS = {"cpu": 0.0, "cuda": 1.0, "tensorrt": 2.0}
 
 
 def embedding(model_name, runtime):
@@ -165,8 +165,8 @@ def spark():
 @pytest.fixture
 def model_loads(monkeypatch):
     """
-    Fakes sentence_transformers and gives the test its own PySpark predict function
-    cache. Returns the (modelName, device) of each model load.
+    Fakes sentence_transformers, tensorrt and model_navigator, and gives the test its own
+    PySpark predict function cache. Returns the (modelName, device) of each model load.
     """
     loads = []
 
@@ -182,9 +182,24 @@ def model_loads(monkeypatch):
         def encode(self, sentences, **kwargs):
             return np.array([embedding(self.model_name, self.device)] * len(sentences))
 
+    class FakeNavigatorModule:
+        def __init__(self, model, name, forward_func):
+            self.model = model
+
+        def encode(self, sentences, **kwargs):
+            vector = embedding(self.model.model_name, "tensorrt")
+            return np.array([vector] * len(sentences))
+
     sentence_transformers = types.ModuleType("sentence_transformers")
     sentence_transformers.SentenceTransformer = FakeSentenceTransformer
+    navigator = types.ModuleType("model_navigator")
+    navigator.inplace_config = types.SimpleNamespace(strategy=None)
+    navigator.SelectedRuntimeStrategy = lambda *args: args
+    navigator.Module = FakeNavigatorModule
+    navigator.load_optimized = lambda: None
     monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
+    monkeypatch.setitem(sys.modules, "tensorrt", types.ModuleType("tensorrt"))
+    monkeypatch.setitem(sys.modules, "model_navigator", navigator)
     monkeypatch.setattr(ModelCache, "_models", OrderedDict())
     return loads
 
@@ -247,6 +262,79 @@ def test_embedders_in_one_worker_never_share_a_model(
     expected = [embedding("test/model-1", "cuda")]
     assert before == expected
     assert after == expected
+
+
+@pytest.mark.parametrize(
+    ("cuda_available", "runtime", "expected_runtime"),
+    [
+        (True, None, "cuda"),
+        (True, "cuda", "cuda"),
+        (True, "tensorrt", "tensorrt"),
+        (True, "cpu", "cpu"),
+        (False, "cuda", "cpu"),
+    ],
+    ids=["default", "cuda", "tensorrt", "cpu", "no-cuda"],
+)
+def test_input_under_100_rows_uses_cpu_for_that_call_only(
+    spark,
+    model_loads,
+    created_udfs,
+    monkeypatch,
+    cuda_available,
+    runtime,
+    expected_runtime,
+):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda_available)
+    embedder = HuggingFaceSentenceEmbedder(
+        inputCol="text",
+        outputCol="embedding",
+        modelName="test/model-1",
+        runtime=runtime,
+    )
+
+    embedder.transform(text_df(spark, 99))
+    assert embedder.getRuntime() == expected_runtime
+    embedder.transform(text_df(spark, 100))
+    small_udf, large_udf = created_udfs
+
+    assert run_in_worker(small_udf, ["a"]) == [embedding("test/model-1", "cpu")]
+    assert run_in_worker(large_udf, ["a"]) == [
+        embedding("test/model-1", expected_runtime)
+    ]
+    assert embedder.getRuntime() == expected_runtime
+
+
+def test_transform_params_apply_to_that_call_only(
+    spark, model_loads, created_udfs, monkeypatch
+):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    embedder = HuggingFaceSentenceEmbedder(
+        inputCol="text", outputCol="embedding", modelName="test/model-1", runtime="cuda"
+    )
+    params = {
+        embedder.outputCol: "vector",
+        embedder.modelName: "test/model-2",
+        embedder.runtime: "cpu",
+    }
+
+    out = embedder.transform(text_df(spark, 100), params)
+
+    assert out.columns == ["id", "text", "vector"]
+    assert run_in_worker(created_udfs[-1], ["a"]) == [embedding("test/model-2", "cpu")]
+    assert embedder.getOutputCol() == "embedding"
+    assert embedder.getModelName() == "test/model-1"
+    assert embedder.getRuntime() == "cuda"
+
+
+def test_transform_still_accepts_the_unused_spark_argument(spark, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    embedder = HuggingFaceSentenceEmbedder(
+        inputCol="text", outputCol="embedding", modelName="test/model-1"
+    )
+    df = text_df(spark, 10)
+
+    assert embedder.transform(df, spark).columns == ["id", "text", "embedding"]
+    assert embedder.transform(df, spark=spark).columns == ["id", "text", "embedding"]
 
 
 def test_same_model_and_runtime_share_one_model_while_it_is_used(model_loads):
