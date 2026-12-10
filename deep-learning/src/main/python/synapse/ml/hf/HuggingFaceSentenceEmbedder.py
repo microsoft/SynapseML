@@ -57,8 +57,11 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
         # Determine the default runtime based on CUDA availability
         default_runtime = "cuda" if torch.cuda.is_available() else "cpu"
 
-        # Override the provided runtime if CUDA is not available
-        effective_runtime = runtime if torch.cuda.is_available() else "cpu"
+        # Use the given runtime, or the default if none is given.
+        # Without CUDA, always use cpu.
+        effective_runtime = (
+            (runtime or default_runtime) if torch.cuda.is_available() else "cpu"
+        )
 
         self._setDefault(
             runtime=default_runtime,
@@ -169,7 +172,7 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
                 modelName, device="cpu" if runtime == "cpu" else "cuda"
             ).eval()
 
-            if runtime in ("tensorrt"):
+            if runtime == "tensorrt":
                 import tensorrt as trt
                 import model_navigator as nav
 
