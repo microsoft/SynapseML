@@ -6,6 +6,7 @@ import sys
 if sys.version >= "3":
     basestring = str
 
+from pyspark.ml.param import Params
 from pyspark.ml.tuning import _ValidatorParams
 from pyspark.ml.wrapper import JavaParams
 from synapse.ml.recommendation._RankingTrainValidationSplit import (
@@ -16,6 +17,45 @@ from synapse.ml.recommendation._RankingTrainValidationSplit import (
 class RankingTrainValidationSplit(_ValidatorParams, _RankingTrainValidationSplit):
     def __init__(self, **kwargs):
         _RankingTrainValidationSplit.__init__(self, **kwargs)
+
+    def _transfer_params_from_java(self, include_defaults=False):
+        super()._transfer_params_from_java(include_defaults)
+
+        validator_params = (self.estimator, self.estimatorParamMaps, self.evaluator)
+        if not all(
+            self._java_obj.isSet(self._java_obj.getParam(param.name))
+            for param in validator_params
+        ):
+            return
+
+        try:
+            estimator, epms, evaluator = _ValidatorParams._from_java_impl(
+                self._java_obj,
+            )
+        except (ImportError, ValueError, TypeError, AttributeError):
+            return
+
+        java_epms = self._java_obj.getEstimatorParamMaps()
+        if any(len(epm) < java_epm.size() for epm, java_epm in zip(epms, java_epms)):
+            return
+
+        self._set(
+            estimator=estimator,
+            estimatorParamMaps=epms,
+            evaluator=evaluator,
+        )
+
+    def copy(self, extra=None):
+        if extra is None:
+            extra = {}
+        copied = Params.copy(self, extra)
+        if self._java_obj is not None:
+            copied._java_obj = self._java_obj.copy(self._empty_java_param_map())
+        if self.isSet(self.estimator) and isinstance(self.getEstimator(), Params):
+            copied.setEstimator(self.getEstimator().copy(extra))
+        if self.isSet(self.evaluator) and isinstance(self.getEvaluator(), Params):
+            copied.setEvaluator(self.getEvaluator().copy(extra))
+        return copied
 
     def _to_java(self):
         estimator, epms, evaluator = _ValidatorParams._to_java_impl(self)
