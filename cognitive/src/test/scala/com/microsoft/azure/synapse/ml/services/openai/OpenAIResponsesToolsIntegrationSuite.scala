@@ -459,6 +459,40 @@ class OpenAIResponsesToolsIntegrationSuite extends TestBase {
     }
   }
 
+  test("OpenAIPrompt keeps each output when the input already uses a backup column name") {
+    withServer { (url, requests) =>
+      val prompt = weatherPrompt(url).setResponseIdCol("answer_1").setPreviousResponseIdCol("answer_1")
+        .setToolResultsCol("tool_results")
+      val needsTool = F.col("city") === "Seattle"
+      val input = Seq("Seattle", "Boston").toDF("city")
+        .withColumn("answer", F.when(!needsTool, F.lit("It is 24C in Boston.")))
+        .withColumn("answer_1", F.when(needsTool, F.lit("resp_1")).otherwise(F.lit("resp_text")))
+        .withColumn("tool_results", F.when(needsTool,
+          F.array(F.struct(F.lit("call_a").as("call_id"), F.lit("20").as("output")))))
+      def continued(df: DataFrame): Map[String, Row] = {
+        val output = prompt.transform(df)
+        val schema = prompt.transformSchema(df.schema)
+        assert(output.columns.toSeq === schema.fieldNames.toSeq)
+        assert(DataType.equalsStructurally(output.schema, schema, ignoreNullability = true))
+        byCity(output)
+      }
+      def outputs(rows: Map[String, Row]): Map[String, Seq[String]] =
+        rows.map { case (city, row) => city -> Seq(row.getAs[String]("answer"), row.getAs[String]("answer_1")) }
+      val expected = Map(
+        "Seattle" -> Seq("It is 20C in Seattle.", "resp_2"),
+        "Boston" -> Seq("It is 24C in Boston.", "resp_text"))
+      assert(outputs(continued(input)) === expected)
+      // answer's backup then moves to <uid>_previous_answer_1, the backup name of the answer_1 column,
+      // which has the same type, so a shared backup would restore the response id as the answer.
+      val backup = s"${prompt.uid}_previous_answer"
+      val rows = continued(input.withColumn(backup, F.lit("unrelated")))
+      assert(outputs(rows) === expected)
+      assert(rows("Boston").getAs[String](backup) === "unrelated")
+      assert(requests.size() === 2)
+      assert(requests.asScala.forall(_.parseJson.asJsObject.fields("previous_response_id") === JsString("resp_1")))
+    }
+  }
+
   test("OpenAIPrompt never returns reasoning content as the answer") {
     // Reasoning models behind OpenAI-compatible endpoints can return their raw reasoning text as content.
     val reasoning = """{"type":"reasoning","id":"rs_1","summary":[],""" +
