@@ -176,12 +176,12 @@ class HuggingFaceCausalLM(
     ):
         super(HuggingFaceCausalLM, self).__init__()
         self._setDefault(
-            modelName=modelName,
-            inputCol=inputCol,
-            outputCol=outputCol,
+            modelName=None,
+            inputCol=None,
+            outputCol=None,
             modelParam=_ModelParam(),
             modelConfig=_ModelConfig(),
-            task=task,
+            task="chat",
             cachePath=None,
             deviceMap=None,
             torchDtype=None,
