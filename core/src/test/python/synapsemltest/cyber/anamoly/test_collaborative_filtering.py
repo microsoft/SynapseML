@@ -4,13 +4,17 @@
 import os
 import tempfile
 import unittest
+from functools import partial
 from itertools import product
 from math import isfinite
 from typing import Dict, Optional, Set, Type, Union
+from unittest import mock
 from pandas.testing import assert_frame_equal
+from pyspark.ml.recommendation import ALS
 from pyspark.sql import DataFrame, types as t, functions as f
 from synapse.ml.cyber.feature import indexers
 from synapse.ml.cyber import DataFactory
+from synapse.ml.cyber.anomaly import collaborative_filtering
 from synapse.ml.cyber.anomaly.collaborative_filtering import (
     AccessAnomaly,
     AccessAnomalyModel,
@@ -583,6 +587,10 @@ class TestAccessAnomaly(unittest.TestCase):
                 finally:
                     empty_training.unpersist()
 
+    # AccessAnomaly has no seed param, and PySpark's ALS seed defaults to hash("ALS"),
+    # which changes with PYTHONHASHSEED. Some seeds collapse this rank-2 model to zero
+    # factors, so every score in a tenant is 0.0 (#2941).
+    @mock.patch.object(collaborative_filtering, "ALS", partial(ALS, seed=0))
     def test_nonempty_training_data_in_both_feedback_and_tenant_modes(self):
         config = AccessAnomalyConfig
         columns = [
