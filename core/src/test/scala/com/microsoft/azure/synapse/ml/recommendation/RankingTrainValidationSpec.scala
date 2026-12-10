@@ -5,12 +5,20 @@ package com.microsoft.azure.synapse.ml.recommendation
 
 import com.microsoft.azure.synapse.ml.core.test.fuzzing.{EstimatorFuzzing, TestObject, TransformerFuzzing}
 import org.apache.spark.ml.param.ParamMap
-import org.apache.spark.ml.recommendation.ALSModel
-import org.apache.spark.ml.util.MLReadable
-import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.ml.recommendation.{ALS, ALSModel}
+import org.apache.spark.ml.tuning.ParamGridBuilder
+import org.apache.spark.ml.util.{Identifiable, MLReadable}
+import org.apache.spark.sql.{DataFrame, Dataset, Row}
 import org.apache.spark.sql.types.{DoubleType, StringType}
 
+import java.util.concurrent.ConcurrentLinkedQueue
+
 class RankingTrainValidationSplitSpec extends RankingTestBase with EstimatorFuzzing[RankingTrainValidationSplit] {
+  import RankingTrainValidationSplitSpec._
+
+  private def sortedRows(parts: Array[DataFrame]): Seq[Seq[Row]] = {
+    parts.map(_.orderBy("user", "item", "rating").collect().toSeq).toSeq
+  }
 
   test("testALS") {
 
@@ -90,10 +98,6 @@ class RankingTrainValidationSplitSpec extends RankingTestBase with EstimatorFuzz
         .setTrainRatio(0.75)
         .setSeed(2936L)
 
-      def sortedRows(parts: Array[DataFrame]): Seq[Seq[Row]] = {
-        parts.map(_.orderBy("user", "item", "rating").collect().toSeq).toSeq
-      }
-
       def assertSplitIntegrity(input: DataFrame, parts: Array[DataFrame]): Unit = {
         val Array(training, validation) = parts
         val recombined = training.unionByName(validation)
@@ -145,10 +149,6 @@ class RankingTrainValidationSplitSpec extends RankingTestBase with EstimatorFuzz
       }
       assert(validationRatingsBySeed.exists(_.exists(rating => !topRatings.contains(rating))))
 
-      def sortedRows(parts: Array[DataFrame]): Seq[Seq[Row]] = {
-        parts.map(_.orderBy("user", "item", "rating").collect().toSeq).toSeq
-      }
-
       splitter.setSeed(0L)
       val expectedRows = sortedRows(splitter.splitDF(coalescedRatings))
       assert(expectedRows == sortedRows(splitter.splitDF(repartitionedRatings)))
@@ -160,6 +160,57 @@ class RankingTrainValidationSplitSpec extends RankingTestBase with EstimatorFuzz
     }
   }
 
+  test("fit trains and validates on disjoint ratings when minimum-rating filters drop rows") {
+    import spark.implicits._
+    // Each rating set is fitted once: a later fit on the same data reuses the cached filter results.
+    (0 to 3).foreach { dataSeed =>
+      // Every user rates the three popular items, so the item filter keeps only those 90 ratings.
+      val random = new scala.util.Random(dataSeed)
+      val ratings = (for {
+        user <- 0 until 30
+        item <- 0 until 12
+        if item < 3 || random.nextDouble() < 0.6
+      } yield (user, item, (1 + random.nextInt(5)).toDouble)).toDF("user", "item", "rating")
+      val als = new TrainingRecordingALS()
+        .setUserCol("user")
+        .setItemCol("item")
+        .setRatingCol("rating")
+        .setRank(3)
+        .setMaxIter(2)
+        .setNumUserBlocks(1)
+        .setNumItemBlocks(1)
+        .setSeed(0)
+      val splitter = new ValidationRecordingSplit()
+        .setEstimator(als)
+        .setEvaluator(new RankingEvaluator().setK(3))
+        .setEstimatorParamMaps(new ParamGridBuilder().addGrid(als.regParam, Array(0.1)).build())
+        .setUserCol("user")
+        .setItemCol("item")
+        .setRatingCol("rating")
+        .setMinRatingsU(8)
+        .setMinRatingsI(25)
+      SplitRecorder.clear()
+      try {
+        splitter.fit(ratings)
+        assert(!SplitRecorder.TrainingSplits.isEmpty && !SplitRecorder.ValidationSplits.isEmpty,
+          s"data $dataSeed: no splits recorded")
+        // fit first trains on the training split, then refits the best parameters on all ratings.
+        val training = SplitRecorder.TrainingSplits.peek()
+        val validation = SplitRecorder.ValidationSplits.peek()
+        val filtered = splitter.filterRatings(ratings.dropDuplicates())
+          .select("user", "item", "rating").as[(Int, Int, Double)].collect().toSet
+        assert(filtered.size < ratings.count(), s"data $dataSeed: the filters should drop ratings")
+        assert(validation.nonEmpty, s"data $dataSeed: no validation ratings")
+        assert(training.intersect(validation).isEmpty,
+          s"data $dataSeed: ${training.intersect(validation).size} ratings are in both training and validation")
+        assert(training ++ validation == filtered,
+          s"data $dataSeed: ${(filtered -- training -- validation).size} filtered ratings are in neither split")
+      } finally {
+        ratings.unpersist()
+      }
+    }
+  }
+
   override def testObjects(): Seq[TestObject[RankingTrainValidationSplit]] = {
     List(new TestObject(rankingTrainValidationSplit, transformedDf))
   }
@@ -167,6 +218,45 @@ class RankingTrainValidationSplitSpec extends RankingTestBase with EstimatorFuzz
   override def reader: MLReadable[_] = RankingTrainValidationSplit
 
   override def modelReader: MLReadable[_] = RankingTrainValidationSplitModel
+}
+
+object RankingTrainValidationSplitSpec {
+  type Rating = (Int, Int, Double)
+
+  /** Ratings that fit trained and validated on, recorded at the moment fit used them. */
+  object SplitRecorder {
+    val TrainingSplits = new ConcurrentLinkedQueue[Set[Rating]]()
+    val ValidationSplits = new ConcurrentLinkedQueue[Set[Rating]]()
+
+    def record(queue: ConcurrentLinkedQueue[Set[Rating]], ratings: DataFrame): Unit = {
+      queue.add(ratings.select("user", "item", "rating").collect()
+        .map(row => (row.getInt(0), row.getInt(1), row.getDouble(2))).toSet)
+    }
+
+    def clear(): Unit = {
+      TrainingSplits.clear()
+      ValidationSplits.clear()
+    }
+  }
+
+  // These stages live in an object, so FuzzingTest skips them as nested test classes.
+  class TrainingRecordingALS(uid: String) extends ALS(uid) {
+    def this() = this(Identifiable.randomUID("TrainingRecordingALS"))
+
+    override def fit(dataset: Dataset[_]): ALSModel = {
+      SplitRecorder.record(SplitRecorder.TrainingSplits, dataset.toDF())
+      super.fit(dataset)
+    }
+  }
+
+  class ValidationRecordingSplit(uid: String) extends RankingTrainValidationSplit(uid) {
+    def this() = this(Identifiable.randomUID("ValidationRecordingSplit"))
+
+    override def prepareTestData(validationDataset: DataFrame, recs: DataFrame, k: Int): Dataset[_] = {
+      SplitRecorder.record(SplitRecorder.ValidationSplits, validationDataset)
+      super.prepareTestData(validationDataset, recs, k)
+    }
+  }
 }
 
 class RankingTrainValidationSplitModelSpec extends RankingTestBase with
