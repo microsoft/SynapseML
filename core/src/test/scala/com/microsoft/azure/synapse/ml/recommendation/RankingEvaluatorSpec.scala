@@ -10,7 +10,7 @@ class RankingEvaluatorSpec extends TestBase {
   import spark.implicits._
 
   test("documented metrics evaluate through the public API") {
-    val df = Seq((Array(1, 2, 3), Array(1, 3)))
+    val df = Seq((Array(2, 1, 3), Array(1, 3)))
       .toDF("prediction", "label")
 
     val evaluator = new RankingEvaluator()
@@ -24,7 +24,8 @@ class RankingEvaluatorSpec extends TestBase {
       assert(evaluator.setMetricName(metricName).evaluate(df) == metrics(metricName))
     }
 
-    val expectedMapAtTwo = (1.0 + 0.0) / 2.0
+    // The only hit in the top 2 is at rank 2: MAP@2 = (1/2) / min(2, 2), while precision@2 is 0.5.
+    val expectedMapAtTwo = 0.25
     assert(evaluator.setMetricName("mapk").evaluate(df) == expectedMapAtTwo)
   }
 
@@ -47,6 +48,10 @@ class RankingEvaluatorSpec extends TestBase {
       assert(loaded.getNItems == 3)
       assert(loaded.evaluate(df) == evaluator.evaluate(df))
     }
+  }
+
+  test("unknown metric names are rejected") {
+    assertThrows[IllegalArgumentException](new RankingEvaluator().setMetricName("precisionAtK"))
   }
 
   test("testAllTrue") {
