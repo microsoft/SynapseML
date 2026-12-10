@@ -163,6 +163,32 @@ class RankingTrainValidationSplitParamsSpec(unittest.TestCase):
         self.assertIs(copied.getEstimator(), raw_estimator)
         self.assertIs(copied.getEvaluator(), raw_evaluator)
 
+    def test_copy_deep_copies_estimator_and_evaluator_overrides(self):
+        original_estimator = ALS(rank=3)
+        original_evaluator = RankingEvaluator(k=5)
+        split = RankingTrainValidationSplit(
+            estimator=original_estimator,
+            evaluator=original_evaluator,
+        )
+        estimator_override = ALS(rank=7)
+        evaluator_override = RankingEvaluator(k=10)
+
+        copied = split.copy(
+            {
+                split.evaluator: evaluator_override,
+                split.estimator: estimator_override,
+            },
+        )
+
+        self.assertEqual(copied.getEvaluator().getK(), 10)
+        self.assertEqual(copied.getEstimator().getRank(), 7)
+        self.assertIsNot(copied.getEvaluator(), evaluator_override)
+        self.assertIsNot(copied.getEstimator(), estimator_override)
+        self.assertIs(split.getEvaluator(), original_evaluator)
+        self.assertIs(split.getEstimator(), original_estimator)
+        self.assertEqual(split.getEvaluator().getK(), 5)
+        self.assertEqual(split.getEstimator().getRank(), 3)
+
     def _assert_java_transfer_falls_back(
         self,
         is_set=None,

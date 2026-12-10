@@ -51,10 +51,10 @@ class RankingTrainValidationSplit(_ValidatorParams, _RankingTrainValidationSplit
         copied = Params.copy(self, extra)
         if self._java_obj is not None:
             copied._java_obj = self._java_obj.copy(self._empty_java_param_map())
-        if self.isSet(self.estimator) and isinstance(self.getEstimator(), Params):
-            copied.setEstimator(self.getEstimator().copy(extra))
-        if self.isSet(self.evaluator) and isinstance(self.getEvaluator(), Params):
-            copied.setEvaluator(self.getEvaluator().copy(extra))
+        if copied.isSet(copied.estimator) and isinstance(copied.getEstimator(), Params):
+            copied.setEstimator(copied.getEstimator().copy(extra))
+        if copied.isSet(copied.evaluator) and isinstance(copied.getEvaluator(), Params):
+            copied.setEvaluator(copied.getEvaluator().copy(extra))
         return copied
 
     def _to_java(self):
