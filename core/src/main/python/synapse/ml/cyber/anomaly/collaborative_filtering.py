@@ -282,6 +282,7 @@ class AccessAnomalyModel(Transformer):
                     t.BooleanType(),
                     False,
                 ),
+                t.StructField("preserve_history", t.BooleanType(), False),
             ],
         )
 
@@ -317,6 +318,7 @@ class AccessAnomalyModel(Transformer):
                     is not None,
                     self.user_res_feature_vector_mapping.res_feature_vector_mapping_df
                     is not None,
+                    bool(self.preserve_history),
                 ),
             ],
             AccessAnomalyModel._metadata_schema(),
@@ -368,9 +370,20 @@ class AccessAnomalyModel(Transformer):
         spark: SQLContext,
         path: str,
         output_format: str = "parquet",
+        path_suffix: str = "",
     ) -> "AccessAnomalyModel":
+        """Load a model written by ``save``.
+
+        Use the same ``output_format`` and ``path_suffix`` that were passed to
+        ``save``. Pass ``path_suffix`` by keyword: it comes after
+        ``output_format`` here but before it in ``save``.
+
+        ``save`` stores ``preserve_history`` as a ``bool``, and ``load`` restores
+        it. Models saved by versions that did not store it load with
+        ``preserve_history = True``.
+        """
         metadata_df = spark.read.format(output_format).load(
-            os.path.join(path, "metadata_df"),
+            os.path.join(path, "metadata_df", path_suffix),
         )
         assert metadata_df.count() == 1
 
@@ -382,6 +395,11 @@ class AccessAnomalyModel(Transformer):
         res_col = metadata_row["res_col"]
         res_vec_col = metadata_row["res_vec_col"]
         output_col = metadata_row["output_col"]
+        preserve_history = (
+            metadata_row["preserve_history"]
+            if "preserve_history" in metadata_df.schema.fieldNames()
+            else True
+        )
 
         has_history_access_df = metadata_row["has_history_access_df"]
         has_user2component_mappings_df = metadata_row["has_user2component_mappings_df"]
@@ -395,7 +413,7 @@ class AccessAnomalyModel(Transformer):
 
         history_access_df = (
             spark.read.format(output_format).load(
-                os.path.join(path, "history_access_df"),
+                os.path.join(path, "history_access_df", path_suffix),
             )
             if has_history_access_df
             else None
@@ -403,7 +421,7 @@ class AccessAnomalyModel(Transformer):
 
         user2component_mappings_df = (
             spark.read.format(output_format).load(
-                os.path.join(path, "user2component_mappings_df"),
+                os.path.join(path, "user2component_mappings_df", path_suffix),
             )
             if has_user2component_mappings_df
             else None
@@ -411,7 +429,7 @@ class AccessAnomalyModel(Transformer):
 
         res2component_mappings_df = (
             spark.read.format(output_format).load(
-                os.path.join(path, "res2component_mappings_df"),
+                os.path.join(path, "res2component_mappings_df", path_suffix),
             )
             if has_res2component_mappings_df
             else None
@@ -419,7 +437,7 @@ class AccessAnomalyModel(Transformer):
 
         user_feature_vector_mapping_df = (
             spark.read.format(output_format).load(
-                os.path.join(path, "user_feature_vector_mapping_df"),
+                os.path.join(path, "user_feature_vector_mapping_df", path_suffix),
             )
             if has_user_feature_vector_mapping_df
             else None
@@ -427,13 +445,13 @@ class AccessAnomalyModel(Transformer):
 
         res_feature_vector_mapping_df = (
             spark.read.format(output_format).load(
-                os.path.join(path, "res_feature_vector_mapping_df"),
+                os.path.join(path, "res_feature_vector_mapping_df", path_suffix),
             )
             if has_res_feature_vector_mapping_df
             else None
         )
 
-        return AccessAnomalyModel(
+        model = AccessAnomalyModel(
             _UserResourceFeatureVectorMapping(
                 tenant_col,
                 user_col,
@@ -448,6 +466,8 @@ class AccessAnomalyModel(Transformer):
             ),
             output_col,
         )
+        model.preserve_history = preserve_history
+        return model
 
     @property
     def tenant_col(self):

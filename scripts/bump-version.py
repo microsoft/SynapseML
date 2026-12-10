@@ -494,7 +494,7 @@ def analyze(fp, rel, content, old_v, bare_re, self_a, line_a, file_a):
         if rel.suffix == ".md" and (
             rel_str == "README.md" or rel_str.startswith(("docs/", "website/docs/"))
         ):
-            spark40_coordinate = re.match(r"-spark4\.0(?![\w.])", content[m.end() :])
+            spark40_coordinate = re.match(r"-spark4\.0(?!\w|\.\d)", content[m.end() :])
             spark40_python = content[: m.start()].endswith("synapseml==") and (
                 "| [`spark4.0`]" in lt or '"pyspark>=4.0' in lt
             )

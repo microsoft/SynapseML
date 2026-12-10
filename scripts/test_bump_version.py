@@ -93,6 +93,15 @@ def test_repeated_default_release_bumps_keep_optional_runtime_installations(
                 updated.append(line)
             path.write_text("".join(updated), encoding="utf-8")
         optional = included_version
+    extra_coordinates = (
+        f"Spark 4.0 uses com.microsoft.azure:synapseml_2.13:{optional}-spark4.0.\n"
+        f"Download synapseml_2.13:{optional}-spark4.0.jar.\n"
+        f"Download synapseml_2.13-{optional}-spark4.0.jar.\n"
+    )
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        readme.read_text(encoding="utf-8") + extra_coordinates, encoding="utf-8"
+    )
     for version in (f"{next_major}.0.0", f"{next_major}.1.0"):
         command = [
             sys.executable,
@@ -111,6 +120,7 @@ def test_repeated_default_release_bumps_keep_optional_runtime_installations(
         assert before == {name: (tmp_path / name).read_bytes() for name in files}
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode == 0, result.stdout + result.stderr
+        assert extra_coordinates in readme.read_text(encoding="utf-8")
         metadata = (tmp_path / "website/src/installArtifacts.js").read_text()
         assert f'const version = "{version}";' in metadata
         assert f'const spark40Version = "{optional}";' in metadata
@@ -139,6 +149,37 @@ def test_repeated_default_release_bumps_keep_optional_runtime_installations(
                 f'python -m pip install "synapseml=={wheel_version}" '
                 f'"pyspark{pyspark_spec}"'
             ) in deep_learning
+
+
+@pytest.mark.parametrize(
+    "rel", ["README.md", "docs/install.md", "website/docs/install.md"]
+)
+@pytest.mark.parametrize("separator", [":", "-"])
+@pytest.mark.parametrize("suffix", [".", ".jar", "`", '"', ",", ")", "/", " ", ""])
+def test_spark40_coordinate_boundaries_are_preserved(rel, separator, suffix):
+    content = f"synapseml_2.13{separator}{V}-spark4.0{suffix}"
+    result = _analyze(content, rel=rel)
+    assert not result.matches
+    assert not result.unanchored
+
+
+@pytest.mark.parametrize("suffix", [".1", "1", "x", "_extra"])
+def test_spark40_version_continuations_are_not_preserved(suffix):
+    content = f"synapseml_2.13:{V}-spark4.0{suffix}"
+    result = _analyze(content, rel="README.md")
+    assert len(result.matches) == 1
+    assert not result.unanchored
+    assert apply(content, V, "2.0.0", result.matches) == content.replace(V, "2.0.0")
+
+
+@pytest.mark.parametrize(
+    "rel", ["other.md", "docs/install.txt", "website/src/install.js"]
+)
+def test_spark40_coordinate_exclusion_stays_in_consumer_markdown(rel):
+    content = f"synapseml_2.13:{V}-spark4.0.jar"
+    result = _analyze(content, rel=rel)
+    assert len(result.matches) == 1
+    assert not result.unanchored
 
 
 def _build_anchors(old_v):
