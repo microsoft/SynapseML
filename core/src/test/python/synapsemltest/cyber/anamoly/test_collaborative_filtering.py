@@ -9,6 +9,7 @@ from itertools import product
 from math import isfinite
 from typing import Dict, Optional, Set, Type, Union
 from unittest import mock
+import pytest
 from pandas.testing import assert_frame_equal
 from pyspark.ml.recommendation import ALS
 from pyspark.sql import DataFrame, types as t, functions as f
@@ -32,6 +33,38 @@ from synapse.ml.core.init_spark import *
 spark = init_spark()
 sc = SQLContext(spark.sparkContext)
 epsilon = 10**-3
+
+# These tests share the core suite's local-mode driver (default 1 GB heap). AccessAnomaly
+# caches intermediate DataFrames that it never unpersists, and each cached plan keeps its
+# broadcast join relations alive in the driver, where local mode also keeps each relation's
+# deserialized copy. Spark also keeps the explain text of recent SQL executions, which
+# reaches millions of characters for these nested cached joins. Without the limits below,
+# this module fills the heap and later core tests stall in garbage collection or fail with
+# OutOfMemoryError.
+PLAN_STRING_LENGTH_CONF = "spark.sql.maxPlanStringLength"
+MAX_PLAN_STRING_LENGTH = "1000000"
+BROADCAST_JOIN_THRESHOLD_CONF = "spark.sql.autoBroadcastJoinThreshold"
+
+
+@pytest.fixture(autouse=True)
+def bound_driver_memory_per_test():
+    previous = {
+        conf: spark.conf.get(conf)
+        for conf in (PLAN_STRING_LENGTH_CONF, BROADCAST_JOIN_THRESHOLD_CONF)
+    }
+    spark.conf.set(PLAN_STRING_LENGTH_CONF, MAX_PLAN_STRING_LENGTH)
+    spark.conf.set(BROADCAST_JOIN_THRESHOLD_CONF, "-1")
+    yield
+    spark.catalog.clearCache()
+    for conf, value in previous.items():
+        spark.conf.set(conf, value)
+
+
+@pytest.fixture(autouse=True, scope="module")
+def release_cached_models_after_module():
+    yield
+    data_set.default_access_anomaly_model = None
+    spark.catalog.clearCache()
 
 
 def materialized_cache(df: DataFrame) -> DataFrame:
