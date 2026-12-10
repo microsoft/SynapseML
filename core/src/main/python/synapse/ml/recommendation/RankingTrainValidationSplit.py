@@ -2,6 +2,7 @@
 # Licensed under the MIT License. See LICENSE in the project root for information.
 
 import sys
+import warnings
 
 if sys.version >= "3":
     basestring = str
@@ -22,21 +23,55 @@ class RankingTrainValidationSplit(_ValidatorParams, _RankingTrainValidationSplit
         super()._transfer_params_from_java(include_defaults)
 
         validator_params = (self.estimator, self.estimatorParamMaps, self.evaluator)
-        if not all(
+        set_validator_params = [
             self._java_obj.isSet(self._java_obj.getParam(param.name))
             for param in validator_params
-        ):
+        ]
+        if not all(set_validator_params):
+            if any(set_validator_params):
+                warnings.warn(
+                    f"RankingTrainValidationSplit {self.uid} kept raw Java validator "
+                    "values "
+                    "because estimator, evaluator, and estimatorParamMaps are not "
+                    "all set on the Java object; fit()/save() will fail while these "
+                    "raw values remain.",
+                    UserWarning,
+                    stacklevel=6,
+                )
             return
 
         try:
             estimator, epms, evaluator = _ValidatorParams._from_java_impl(
                 self._java_obj,
             )
-        except (ImportError, ValueError, TypeError, AttributeError):
+        except (
+            ImportError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            NotImplementedError,
+        ) as exc:
+            warnings.warn(
+                f"RankingTrainValidationSplit {self.uid} kept raw Java validator "
+                "values "
+                "because PySpark could not build Python wrappers: "
+                f"{type(exc).__name__}: {exc}; fit()/save() will fail while these "
+                "raw values remain.",
+                UserWarning,
+                stacklevel=6,
+            )
             return
 
         java_epms = self._java_obj.getEstimatorParamMaps()
         if any(len(epm) < java_epm.size() for epm, java_epm in zip(epms, java_epms)):
+            warnings.warn(
+                f"RankingTrainValidationSplit {self.uid} kept raw Java validator "
+                "values because a grid entry could not be mapped to the estimator's "
+                "params (lossy grid); fit()/save() will fail while these raw values "
+                "remain.",
+                UserWarning,
+                stacklevel=6,
+            )
             return
 
         self._set(
