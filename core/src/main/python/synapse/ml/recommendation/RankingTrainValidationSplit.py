@@ -32,6 +32,9 @@ class RankingTrainValidationSplit(_ValidatorParams, _RankingTrainValidationSplit
         _java_obj.setItemCol(self.getItemCol())
         _java_obj.setUserCol(self.getUserCol())
         _java_obj.setRatingCol(self.getRatingCol())
+        _java_obj.setMinRatingsU(self.getMinRatingsU())
+        _java_obj.setMinRatingsI(self.getMinRatingsI())
+        _java_obj.setParallelism(self.getParallelism())
 
         return _java_obj
 
