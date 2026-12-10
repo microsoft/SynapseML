@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import threading
+import weakref
+
 import torch
 from pyspark.ml.functions import predict_batch_udf
 from pyspark.ml import Transformer
@@ -20,6 +23,21 @@ from pyspark.sql.types import (
     ArrayType,
     FloatType,
 )
+
+
+class _LoadedModel:
+    """Holds a loaded model, so _loaded_models can refer to any model weakly."""
+
+    def __init__(self, model):
+        self.model = model
+
+
+# Models loaded in this Python process (for example, a reused PySpark worker), keyed by
+# modelName and runtime so that stages with different settings never share a model.
+# Values are weak: a model stays here only while a predict function from
+# _predict_batch_fn still uses it, such as one held by PySpark's ModelCache.
+_loaded_models = weakref.WeakValueDictionary()
+_loaded_models_lock = threading.Lock()
 
 
 class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
@@ -157,46 +175,55 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
 
         nav.optimize(model.encode, dataloader=_get_dataloader(), config=conf)
 
+    def _load_model(self, runtime):
+        """
+        Load the model for the given runtime.
+        """
+        from sentence_transformers import SentenceTransformer
+
+        modelName = self.getModelName()
+        model = SentenceTransformer(
+            modelName, device="cpu" if runtime == "cpu" else "cuda"
+        ).eval()
+
+        if runtime == "tensorrt":
+            import tensorrt as trt
+            import model_navigator as nav
+
+            # this forces navigator to use specific runtime
+            nav.inplace_config.strategy = nav.SelectedRuntimeStrategy(
+                "trt-fp16", "TensorRT"
+            )
+
+            moduleName = modelName.split("/")[1]
+            model = nav.Module(model, name=moduleName, forward_func="forward")
+            try:
+                nav.load_optimized()
+            except Exception:
+                self._optimize(model)
+                nav.load_optimized()
+
+        return model
+
     def _predict_batch_fn(self):
         """
         Create and return a function for batch prediction.
         """
-        from sentence_transformers import SentenceTransformer
-
         runtime = self.getRuntime()
-        if self.model == None:
-            global model
-            modelName = self.getModelName()
-
-            model = SentenceTransformer(
-                modelName, device="cpu" if runtime == "cpu" else "cuda"
-            ).eval()
-
-            if runtime == "tensorrt":
-                import tensorrt as trt
-                import model_navigator as nav
-
-                # this forces navigator to use specific runtime
-                nav.inplace_config.strategy = nav.SelectedRuntimeStrategy(
-                    "trt-fp16", "TensorRT"
-                )
-
-                moduleName = modelName.split("/")[1]
-                model = nav.Module(model, name=moduleName, forward_func="forward")
-                try:
-                    nav.load_optimized()
-                except Exception:
-                    self._optimize(model)
-                    nav.load_optimized()
-
-            self.model = model
+        key = (self.getModelName(), runtime)
+        with _loaded_models_lock:
+            loaded = _loaded_models.get(key)
+            if loaded is None:
+                loaded = _LoadedModel(self._load_model(runtime))
+                _loaded_models[key] = loaded
+        self.model = loaded.model
 
         def predict(inputs):
             """
             Predict method to encode inputs using the model.
             """
             with torch.no_grad():
-                output = model.encode(
+                output = loaded.model.encode(
                     inputs.tolist(), convert_to_tensor=False, show_progress_bar=False
                 )
 

@@ -1,14 +1,23 @@
 # Copyright (C) Microsoft Corporation. All rights reserved.
 # Licensed under the MIT License. See LICENSE in project root for information.
 
+import gc
 import importlib
 import sys
 import types
+from collections import OrderedDict
 
+import numpy as np
+import pandas as pd
 import pytest
 import torch
+from pyspark import cloudpickle
+from pyspark.ml.model_cache import ModelCache
+from pyspark.sql import SparkSession
 
 from synapse.ml.hf import HuggingFaceSentenceEmbedder
+
+embedder_module = importlib.import_module("synapse.ml.hf.HuggingFaceSentenceEmbedder")
 
 
 def test_runtime_defaults_to_cuda_when_available(monkeypatch):
@@ -138,3 +147,118 @@ def test_runtime_setter_validates_and_preserves_state(monkeypatch, value, is_val
         with pytest.raises(ValueError, match="Invalid runtime specified"):
             embedder.setRuntime(value)
         assert embedder.getRuntime() == "cpu"
+
+
+RUNTIME_IDS = {"cpu": 0.0, "cuda": 1.0}
+
+
+def embedding(model_name, runtime):
+    """What a fake model returns for every sentence: model number and runtime id."""
+    return [float(model_name.rsplit("-", 1)[1]), RUNTIME_IDS[runtime]]
+
+
+@pytest.fixture(scope="module")
+def spark():
+    return SparkSession.builder.getOrCreate()
+
+
+@pytest.fixture
+def model_loads(monkeypatch):
+    """
+    Fakes sentence_transformers and gives the test its own PySpark predict function
+    cache. Returns the (modelName, device) of each model load.
+    """
+    loads = []
+
+    class FakeSentenceTransformer:
+        def __init__(self, model_name, device):
+            loads.append((model_name, device))
+            self.model_name = model_name
+            self.device = device
+
+        def eval(self):
+            return self
+
+        def encode(self, sentences, **kwargs):
+            return np.array([embedding(self.model_name, self.device)] * len(sentences))
+
+    sentence_transformers = types.ModuleType("sentence_transformers")
+    sentence_transformers.SentenceTransformer = FakeSentenceTransformer
+    monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
+    monkeypatch.setattr(ModelCache, "_models", OrderedDict())
+    return loads
+
+
+@pytest.fixture
+def created_udfs(monkeypatch):
+    """Records the UDF that each transform call creates."""
+    udfs = []
+    create = embedder_module.predict_batch_udf
+
+    def record(*args, **kwargs):
+        udfs.append(create(*args, **kwargs))
+        return udfs[-1]
+
+    monkeypatch.setattr(embedder_module, "predict_batch_udf", record)
+    return udfs
+
+
+def text_df(spark, rows):
+    return spark.createDataFrame(
+        [(i, f"sentence {i}") for i in range(rows)], ["id", "text"]
+    )
+
+
+def run_in_worker(udf, sentences):
+    """
+    Runs a UDF in this process as a reused PySpark worker would: each run unpickles
+    its own copy of the UDF, and the predict function cache persists between runs.
+    """
+    predict = cloudpickle.loads(cloudpickle.dumps(udf.func))
+    batches = predict(iter([pd.Series(sentences)]))
+    return [[float(value) for value in row] for batch in batches for row in batch]
+
+
+@pytest.mark.parametrize(
+    ("model_name", "runtime"),
+    [("test/model-2", "cuda"), ("test/model-1", "cpu")],
+    ids=["other-model", "other-runtime"],
+)
+def test_embedders_in_one_worker_never_share_a_model(
+    spark, model_loads, created_udfs, monkeypatch, model_name, runtime
+):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    first = HuggingFaceSentenceEmbedder(
+        inputCol="text", outputCol="embedding", modelName="test/model-1", runtime="cuda"
+    )
+    second = HuggingFaceSentenceEmbedder(
+        inputCol="text", outputCol="embedding", modelName=model_name, runtime=runtime
+    )
+    df = text_df(spark, 100)
+    first.transform(df)
+    second.transform(df)
+    first_udf, second_udf = created_udfs
+
+    # The worker runs a task of the first stage, one of the second, then the first again.
+    before = run_in_worker(first_udf, ["a"])
+    run_in_worker(second_udf, ["a"])
+    after = run_in_worker(first_udf, ["a"])
+
+    expected = [embedding("test/model-1", "cuda")]
+    assert before == expected
+    assert after == expected
+
+
+def test_same_model_and_runtime_share_one_model_while_it_is_used(model_loads):
+    def predict_fn():
+        embedder = HuggingFaceSentenceEmbedder(modelName="test/model-3", runtime="cpu")
+        return embedder._predict_batch_fn()
+
+    first, second = predict_fn(), predict_fn()
+    assert model_loads == [("test/model-3", "cpu")]
+
+    # Once no predict function uses the model, it is released and loaded again.
+    del first, second
+    gc.collect()
+    predict_fn()
+    assert model_loads == [("test/model-3", "cpu")] * 2
