@@ -759,6 +759,111 @@ class TestAccessAnomaly(unittest.TestCase):
                 inter_test_scored_tag.toPandas(),
             )
 
+    def test_save_and_load_preserve_history(self):
+        config = AccessAnomalyConfig
+        key_cols = [
+            config.default_tenant_col,
+            config.default_user_col,
+            config.default_res_col,
+        ]
+        history = data_set.training.select(*key_cols)
+        model = AccessAnomaly(
+            tenantCol=config.default_tenant_col,
+            historyAccessDf=history,
+            rankParam=2,
+            maxIter=2,
+        ).fit(data_set.training)
+        loaded_models = []
+
+        try:
+            for preserve_history in (False, True):
+                with self.subTest(preserve_history=preserve_history):
+                    model.preserve_history = preserve_history
+                    with tempfile.TemporaryDirectory() as tmpdirname:
+                        model.save(tmpdirname)
+                        loaded_model = AccessAnomalyModel.load(sc, tmpdirname)
+                        loaded_models.append(loaded_model)
+
+                        self.assertIs(
+                            loaded_model.preserve_history,
+                            preserve_history,
+                        )
+
+                        original_scored = model.transform(data_set.training).orderBy(
+                            *key_cols,
+                        )
+                        loaded_scored = loaded_model.transform(
+                            data_set.training,
+                        ).orderBy(*key_cols)
+                        assert_frame_equal(
+                            original_scored.toPandas(),
+                            loaded_scored.toPandas(),
+                        )
+
+                        if not preserve_history:
+                            output_col = config.default_output_col
+                            original_nonzero = original_scored.filter(
+                                f.col(output_col) != 0.0,
+                            ).select(*key_cols)
+                            loaded_zero = loaded_scored.filter(
+                                f.col(output_col) == 0.0,
+                            ).select(*key_cols)
+                            self.assertGreater(original_nonzero.count(), 0)
+                            self.assertEqual(
+                                original_nonzero.join(loaded_zero, key_cols).count(),
+                                0,
+                            )
+        finally:
+            for saved_model in [model, *loaded_models]:
+                saved_model.user_mapping_df.unpersist()
+                saved_model.res_mapping_df.unpersist()
+
+    def test_load_defaults_preserve_history_for_legacy_metadata(self):
+        config = AccessAnomalyConfig
+        history = data_set.training.select(
+            config.default_tenant_col,
+            config.default_user_col,
+            config.default_res_col,
+        )
+        model = AccessAnomaly(
+            tenantCol=config.default_tenant_col,
+            historyAccessDf=history,
+            rankParam=2,
+            maxIter=2,
+        ).fit(data_set.training)
+        loaded_model = None
+
+        try:
+            model.preserve_history = False
+            with tempfile.TemporaryDirectory() as tmpdirname:
+                model.save(tmpdirname)
+                metadata_path = os.path.join(tmpdirname, "metadata_df")
+                metadata_row = spark.read.parquet(metadata_path).collect()[0]
+                legacy_schema = t.StructType(
+                    [
+                        field
+                        for field in AccessAnomalyModel._metadata_schema().fields
+                        if field.name != "preserve_history"
+                    ],
+                )
+                legacy_metadata = spark.createDataFrame(
+                    [tuple(metadata_row[field.name] for field in legacy_schema.fields)],
+                    legacy_schema,
+                )
+                legacy_metadata.write.mode("overwrite").parquet(metadata_path)
+
+                loaded_model = AccessAnomalyModel.load(sc, tmpdirname)
+
+                self.assertTrue(loaded_model.preserve_history)
+                self.assertIsNotNone(
+                    loaded_model.user_res_feature_vector_mapping.history_access_df,
+                )
+        finally:
+            for saved_model in (model, loaded_model):
+                if saved_model is not None:
+                    saved_model.user_mapping_df.unpersist()
+                    saved_model.res_mapping_df.unpersist()
+
     def test_save_and_load_with_path_suffix(self):
         config = AccessAnomalyConfig
         history = data_set.training.select(
