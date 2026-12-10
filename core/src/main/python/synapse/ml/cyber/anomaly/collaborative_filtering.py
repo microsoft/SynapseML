@@ -318,7 +318,7 @@ class AccessAnomalyModel(Transformer):
                     is not None,
                     self.user_res_feature_vector_mapping.res_feature_vector_mapping_df
                     is not None,
-                    self.preserve_history,
+                    bool(self.preserve_history),
                 ),
             ],
             AccessAnomalyModel._metadata_schema(),
@@ -377,6 +377,10 @@ class AccessAnomalyModel(Transformer):
         Use the same ``output_format`` and ``path_suffix`` that were passed to
         ``save``. Pass ``path_suffix`` by keyword: it comes after
         ``output_format`` here but before it in ``save``.
+
+        ``save`` stores ``preserve_history`` as a ``bool``, and ``load`` restores
+        it. Models saved by versions that did not store it load with
+        ``preserve_history = True``.
         """
         metadata_df = spark.read.format(output_format).load(
             os.path.join(path, "metadata_df", path_suffix),

@@ -9,6 +9,7 @@ from math import isfinite
 from typing import Dict, Optional, Set, Type, Union
 from pandas.testing import assert_frame_equal
 from pyspark.sql import DataFrame, types as t, functions as f
+import numpy as np
 from synapse.ml.cyber.feature import indexers
 from synapse.ml.cyber import DataFactory
 from synapse.ml.cyber.anomaly.collaborative_filtering import (
@@ -863,6 +864,63 @@ class TestAccessAnomaly(unittest.TestCase):
                 if saved_model is not None:
                     saved_model.user_mapping_df.unpersist()
                     saved_model.res_mapping_df.unpersist()
+
+    def test_save_and_load_stores_preserve_history_as_bool(self):
+        config = AccessAnomalyConfig
+        tenant_col = config.default_tenant_col
+        user_col = config.default_user_col
+        res_col = config.default_res_col
+        user_vec_col = user_col + "_vec"
+        res_vec_col = res_col + "_vec"
+        key_cols = [tenant_col, user_col, res_col]
+        model = AccessAnomalyModel(
+            UserResourceFeatureVectorMapping(
+                tenant_col,
+                user_col,
+                user_vec_col,
+                res_col,
+                res_vec_col,
+                spark.createDataFrame([("t0", "u0", "r0")], key_cols),
+                None,
+                None,
+                spark.createDataFrame(
+                    [("t0", "u0", [1.0, 2.0])],
+                    [tenant_col, user_col, user_vec_col],
+                ),
+                spark.createDataFrame(
+                    [("t0", "r0", [3.0, 1.0]), ("t0", "r1", [1.0, 1.0])],
+                    [tenant_col, res_col, res_vec_col],
+                ),
+            ),
+            config.default_output_col,
+        )
+        accesses = spark.createDataFrame(
+            [("t0", "u0", "r0"), ("t0", "u0", "r1")],
+            key_cols,
+        )
+
+        # transform only checks whether preserve_history is truthy, so save
+        # must accept such values and store them as a bool.
+        for value in (1, np.bool_(False), None):
+            with self.subTest(preserve_history=value, type=type(value).__name__):
+                model.preserve_history = value
+                expected = model.transform(accesses).orderBy(*key_cols).toPandas()
+                # (t0, u0, r0) is in the history: preserving it scores 0.0
+                # instead of the dot product 5.0.
+                self.assertEqual(
+                    expected[config.default_output_col].tolist(),
+                    [0.0 if value else 5.0, 3.0],
+                )
+
+                with tempfile.TemporaryDirectory() as tmpdirname:
+                    model.save(tmpdirname)
+                    loaded_model = AccessAnomalyModel.load(sc, tmpdirname)
+
+                    self.assertIs(loaded_model.preserve_history, bool(value))
+                    assert_frame_equal(
+                        expected,
+                        loaded_model.transform(accesses).orderBy(*key_cols).toPandas(),
+                    )
 
     def test_save_and_load_with_path_suffix(self):
         config = AccessAnomalyConfig
