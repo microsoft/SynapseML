@@ -212,7 +212,8 @@ private[lightgbm] final class SparseChunkedColumns(rowsIter: PeekingIterator[Row
     }
     sparseVector.values.foreach(values.add)
     sparseVector.indices.foreach(indexes.add)
-    indexPointers.add(sparseVector.numNonzeros)
+    // Every stored entry, including stored zeros, so that the row offsets match the copied entries
+    indexPointers.add(sparseVector.numActives)
   }
 
   def getNumIndexes: Long = indexes.getAddCount
