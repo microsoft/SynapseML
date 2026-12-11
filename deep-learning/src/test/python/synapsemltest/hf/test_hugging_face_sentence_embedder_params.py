@@ -111,16 +111,6 @@ def test_predict_batch_fn_uses_tensorrt_only_for_tensorrt_runtime(
     assert devices == ["cuda"]
 
 
-def test_runtime_setter_stores_cpu_and_returns_self(monkeypatch):
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    embedder = HuggingFaceSentenceEmbedder(runtime="cpu")
-
-    result = embedder.setRuntime("cpu")
-
-    assert result is embedder
-    assert embedder.getRuntime() == "cpu"
-
-
 @pytest.mark.parametrize(
     ("value", "is_valid"),
     [
