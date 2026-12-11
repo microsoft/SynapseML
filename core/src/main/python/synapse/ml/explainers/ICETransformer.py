@@ -1,13 +1,21 @@
 # Copyright (C) Microsoft Corporation. All rights reserved.
 # Licensed under the MIT License. See LICENSE in project root for information.
 
-from synapse.ml.explainers._ICETransformer import _ICETransformer
+import json
+from typing import Dict, List, Union
+
 from pyspark.ml.common import inherit_doc
-from typing import List, Dict, Union
+
+from synapse.ml.explainers._ICETransformer import _ICETransformer
 
 
 @inherit_doc
 class ICETransformer(_ICETransformer):
+    def _get_features(self, param):
+        java_param = self._java_obj.getParam(param.name)
+        features = self._java_obj.getOrDefault(java_param)
+        return json.loads(java_param.jsonEncode(features))
+
     def setCategoricalFeatures(self, values: List[Union[str, Dict]]):
         """
         Args:
@@ -23,7 +31,11 @@ class ICETransformer(_ICETransformer):
             else:
                 pass
         self._java_obj.setCategoricalFeaturesPy(list_values)
+        self._set(categoricalFeatures=self._java_obj.getCategoricalFeatures())
         return self
+
+    def getCategoricalFeatures(self):
+        return self._get_features(self.categoricalFeatures)
 
     def setNumericFeatures(self, values: List[Union[str, Dict]]):
         """
@@ -40,4 +52,8 @@ class ICETransformer(_ICETransformer):
             else:
                 pass
         self._java_obj.setNumericFeaturesPy(list_values)
+        self._set(numericFeatures=self._java_obj.getNumericFeatures())
         return self
+
+    def getNumericFeatures(self):
+        return self._get_features(self.numericFeatures)
