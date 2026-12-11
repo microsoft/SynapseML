@@ -37,6 +37,8 @@ class ONNXModel(_ONNXModel):
 
     def setModelLocation(self, location):
         self._java_obj = self._java_obj.setModelLocation(location)
+        if self.isSet(self.modelPayload):
+            self._set(modelPayload=self._java_obj.getModelPayload())
         return self
 
     def setMiniBatchSize(self, n):

@@ -140,6 +140,7 @@ class UDFTransformer(
             name=name,
         )
         self._java_obj = self._java_obj.setUDF(userDefinedFunction._judf)
+        self._paramMap.pop(self.udf, None)
         self._udf = udf
         return self
 
