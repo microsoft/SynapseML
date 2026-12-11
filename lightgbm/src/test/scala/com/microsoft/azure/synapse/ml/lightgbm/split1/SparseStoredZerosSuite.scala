@@ -139,7 +139,7 @@ class SparseStoredZerosSuite extends LightGBMTestUtils {
           }
         }
         // Score every model on dense rows, so that only the training input differs.
-        val Seq(expected, fromRowsWithoutZeros, fromRowsWithZeros) = models.map(outputs(_, denseRows))
+        val Seq(expected, fromRowsWithoutZeros, fromRowsWithZeros) = models.map(outputs(_, denseRows)).toSeq
         assert(expected("prediction").distinct.length > 1)
         val withoutZeros = differingRows(fromRowsWithoutZeros, expected, 1e-9)
         assert(withoutZeros.values.forall(_ == 0), s"model trained without stored zeros, differing rows: $withoutZeros")
