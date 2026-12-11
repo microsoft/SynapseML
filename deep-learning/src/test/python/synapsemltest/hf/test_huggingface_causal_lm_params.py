@@ -128,6 +128,18 @@ def test_none_leaves_param_unset(name):
     assert not stage.isSet(name)
     assert getattr(stage, GETTERS[name])() is None
 
+    stage = HuggingFaceCausalLM(**{name: PARAM_VALUES[name]}, task="completion")
+    assert stage.setParams(**{name: None}) is stage
+    assert not stage.isSet(name)
+    assert getattr(stage, GETTERS[name])() is None
+    assert stage.getTask() == "completion"
+
+
+def test_set_params_none_task_restores_default():
+    stage = HuggingFaceCausalLM(task="completion").setParams(task=None)
+    assert not stage.isSet("task")
+    assert stage.getTask() == "chat"
+
 
 @pytest.fixture(scope="module")
 def spark():

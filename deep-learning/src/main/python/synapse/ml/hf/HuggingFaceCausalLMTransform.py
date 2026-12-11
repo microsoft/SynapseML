@@ -190,8 +190,11 @@ class HuggingFaceCausalLM(
         deviceMap=None,
         torchDtype=None,
     ):
-        # None means "not set"; a stored None saves as null and load() rejects it.
+        # An explicit None clears the param; a stored None saves as null and
+        # load() rejects it. Omitted arguments are left unchanged.
         kwargs = {k: v for k, v in self._input_kwargs.items() if v is not None}
+        for name in self._input_kwargs.keys() - kwargs.keys():
+            self.clear(self.getParam(name))
         if "task" in kwargs:
             self.setTask(kwargs.pop("task"))
         return self._set(**kwargs)
