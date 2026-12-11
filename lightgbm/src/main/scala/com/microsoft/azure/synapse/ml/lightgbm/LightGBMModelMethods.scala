@@ -11,7 +11,11 @@ import org.apache.spark.sql.SparkSession
 /** Contains common LightGBM model methods across all LightGBM learner types.
   */
 trait LightGBMModelMethods extends LightGBMModelParams with Logging {
-  this: LightGBMPredictionParams =>
+  // A pattern match rather than a self-type keeps external implementations source compatible.
+  private def predictShapeCheckDisabled: Boolean = this match {
+    case p: LightGBMPredictionParams => p.getPredictDisableShapeCheck
+    case _ => false
+  }
 
   /**
     * Public method to get the global feature importance values.
@@ -29,7 +33,7 @@ trait LightGBMModelMethods extends LightGBMModelParams with Logging {
     * @return The local feature importance values.
     */
   def getFeatureShaps(features: Vector): Array[Double] = {
-    getLightGBMBooster.featuresShap(features, getPredictDisableShapeCheck)
+    getLightGBMBooster.featuresShap(features, predictShapeCheckDisabled)
   }
 
   /**
@@ -119,7 +123,7 @@ trait LightGBMModelMethods extends LightGBMModelParams with Logging {
     * @return The predicted leaf index.
     */
   protected def predictLeaf(features: Vector): Vector = {
-    Vectors.dense(getLightGBMBooster.predictLeaf(features, getPredictDisableShapeCheck))
+    Vectors.dense(getLightGBMBooster.predictLeaf(features, predictShapeCheckDisabled))
   }
 
   /**
