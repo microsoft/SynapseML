@@ -31,6 +31,7 @@ import scala.collection.JavaConverters._
 import scala.collection.mutable
 import scala.language.existentials
 
+// scalastyle:off file.size.limit
 trait HasServiceParams extends Params {
   def getVectorParam(p: ServiceParam[_]): String = {
     this.getOrDefault(p).right.get
@@ -286,14 +287,17 @@ trait HasCustomCogServiceDomain extends Wrappable with HasURL with HasUrlPath {
   override def pyAdditionalMethods: String = super.pyAdditionalMethods + {
     """def setCustomServiceName(self, value):
       |    self._java_obj = self._java_obj.setCustomServiceName(value)
+      |    self._set(url=self._java_obj.getUrl())
       |    return self
       |
       |def setEndpoint(self, value):
       |    self._java_obj = self._java_obj.setEndpoint(value)
+      |    self._set(url=self._java_obj.getUrl())
       |    return self
       |
       |def setDefaultInternalEndpoint(self, value):
       |    self._java_obj = self._java_obj.setDefaultInternalEndpoint(value)
+      |    self._setDefault(url=self._java_obj.getDefault(self._java_obj.getParam("url")).get())
       |    return self
       |
       |def _transform(self, dataset: DataFrame) -> DataFrame:
@@ -655,6 +659,12 @@ trait HasSetLinkedService extends Wrappable with HasURL with HasSubscriptionKey 
     """
       |def setLinkedService(self, value):
       |    self._java_obj = self._java_obj.setLinkedService(value)
+      |    self._set(url=self._java_obj.getUrl())
+      |    self._paramMap.pop(self.subscriptionKey, None)
+      |    if self.hasParam("subscriptionRegion"):
+      |        self._paramMap.pop(self.subscriptionRegion, None)
+      |    if self.hasParam("serviceName"):
+      |        self._set(serviceName=self._java_obj.getServiceName())
       |    return self
       |""".stripMargin
   }
@@ -698,6 +708,9 @@ trait HasSetLocation extends Wrappable with HasURL with HasUrlPath with DomainHe
     """
       |def setLocation(self, value):
       |    self._java_obj = self._java_obj.setLocation(value)
+      |    self._set(url=self._java_obj.getUrl())
+      |    if self.hasParam("subscriptionRegion"):
+      |        self._paramMap.pop(self.subscriptionRegion, None)
       |    return self
       |""".stripMargin
   }
