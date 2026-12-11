@@ -38,8 +38,8 @@ class ICETransformerSpec(unittest.TestCase):
             ]
         ).fit(cls.data)
 
-    def test_features_survive_reload_set_transform_and_resave(self):
-        ice = ICETransformer(
+    def _make_ice(self):
+        return ICETransformer(
             model=self.model,
             targetCol="probability",
             targetClasses=[1],
@@ -50,12 +50,18 @@ class ICETransformerSpec(unittest.TestCase):
             kind="average",
         )
 
+    def test_getters_return_configured_features(self):
+        ice = self._make_ice()
+
         self.assertEqual(
             ice.getCategoricalFeatures()[0]["outputColName"], "category_initial"
         )
         self.assertEqual(
             ice.getNumericFeatures()[0]["outputColName"], "numeric_initial"
         )
+
+    def test_features_survive_reload_set_transform_and_resave(self):
+        ice = self._make_ice()
 
         with tempfile.TemporaryDirectory() as directory:
             initial_path = os.path.join(directory, "initial")
