@@ -1,6 +1,6 @@
 const path = require('path');
 const preprocessLegacyMarkdown = require('./legacyMarkdownPreprocessor');
-let version = "1.1.3";
+let version = "1.2.0";
 
 module.exports = async function createConfigAsync() {
     return {
@@ -16,15 +16,8 @@ module.exports = async function createConfigAsync() {
     projectName: 'SynapseML',
     trailingSlash: true,
     customFields: {
-        version: "1.1.3",
+        version: "1.2.0",
     },
-    stylesheets: [
-        {
-            href: "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css",
-            integrity: "sha384-5TcZemv2l/9On385z///+d7MSYlvIEw9FuZTIdZ14vJLqWphw7e7ZPuOiCHJcFCP",
-            crossorigin: "anonymous",
-        },
-    ],
     themeConfig: {
         prism: {
             theme: require('./src/plugins/prism_themes/github'),
@@ -95,7 +88,7 @@ module.exports = async function createConfigAsync() {
                         },
                         {
                             label: 'Scala API Reference',
-                            to: 'https://mmlspark.blob.core.windows.net/docs/1.1.3/scala/index.html',
+                            to: 'https://mmlspark.blob.core.windows.net/docs/1.2.0/scala/index.html',
                         },
                     ],
                 },
@@ -145,7 +138,10 @@ module.exports = async function createConfigAsync() {
                     rehypePlugins: [(await import('rehype-katex')).default],
                 },
                 theme: {
-                    customCss: require.resolve('./src/css/custom.css'),
+                    customCss: [
+                        require.resolve('katex/dist/katex.min.css'),
+                        require.resolve('./src/css/custom.css'),
+                    ],
                 },
                 gtag: {
                     trackingID: 'G-RWPE0183E8',

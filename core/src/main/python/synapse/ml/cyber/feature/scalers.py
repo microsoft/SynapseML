@@ -227,7 +227,7 @@ class StandardScalarScalerModel(PerPartitionScalarScalerModel):
         assert std is not None
 
         def norm(x):
-            return coefficient_factor * (x - mean) / std
+            return coefficient_factor * (x - mean) / std if std != 0.0 else x - mean
 
         return norm
 
