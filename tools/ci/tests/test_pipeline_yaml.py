@@ -1518,7 +1518,7 @@ def test_publication_script_respects_the_approved_artifact_family(
     )
     script = (
         task["inputs"]["inlineScript"]
-        .replace("$(packageVersion)", "1.2.0")
+        .replace("$(packageVersion)", "9.9.9")
         .replace("$(Build.ArtifactStagingDirectory)", str(tmp_path))
         .replace("$(System.JobAttempt)", "1")
     )
