@@ -19,6 +19,7 @@ class JSONOutputParser(_JSONOutputParser):
             value.json(),
         )
         self._java_obj = self._java_obj.setDataType(jdt)
+        self._set(dataType=value)
         return self
 
     def getDataType(self):

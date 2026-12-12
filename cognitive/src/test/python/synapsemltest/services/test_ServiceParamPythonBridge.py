@@ -18,14 +18,223 @@ from pyspark.ml import PipelineModel
 from synapse.ml.core.init_spark import init_spark
 from synapse.ml.services.openai.OpenAIEmbedding import OpenAIEmbedding
 from synapse.ml.services.openai.OpenAIPrompt import OpenAIPrompt
+from synapse.ml.services.geospatial import CheckPointInPolygon
+from synapse.ml.services.language import AnalyzeText
 from synapse.ml.services.text.TextSentiment import TextSentiment
 from synapse.ml.services.translate.DictionaryExamples import DictionaryExamples
+from synapse.ml.services.translate.DocumentTranslator import DocumentTranslator
+from synapse.ml.services.translate.Translate import Translate
 from synapse.ml.stages.SelectColumns import SelectColumns
 
 spark = init_spark()
 
 
+@contextmanager
+def unsafe_stage_loading():
+    key = "spark.synapseml.legacy.allowUnsafeJavaDeserialization"
+    previous = spark.conf.get(key, None)
+    try:
+        spark.conf.set(key, "true")
+        yield
+    finally:
+        if previous is None:
+            spark.conf.unset(key)
+        else:
+            spark.conf.set(key, previous)
+
+
+@contextmanager
+def language_service(name, hits):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            hits.append((name, self.path))
+            documents = [
+                {
+                    "id": document["id"],
+                    "sentiment": "positive",
+                    "warnings": [],
+                    "sentences": [],
+                    "confidenceScores": {
+                        "positive": 1.0,
+                        "neutral": 0.0,
+                        "negative": 0.0,
+                    },
+                }
+                for document in request["analysisInput"]["documents"]
+            ]
+            response = {
+                "kind": "SentimentAnalysisResults",
+                "results": {
+                    "documents": documents,
+                    "errors": [],
+                    "modelVersion": "test",
+                },
+            }
+            encoded = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
 class TestServiceParamPythonBridge(unittest.TestCase):
+    @staticmethod
+    def analyze_text():
+        return AnalyzeText(
+            kind="SentimentAnalysis",
+            textCol="text",
+            outputCol="output",
+            errorCol="error",
+        ).setSubscriptionKey("unused")
+
+    def test_loaded_endpoint_updates_python_url_and_transform_destination(self):
+        hits = []
+        with language_service("saved", hits) as saved_endpoint, language_service(
+            "updated", hits
+        ) as updated_endpoint, tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "analyze-text")
+            self.analyze_text().setEndpoint(saved_endpoint).write().save(path)
+            with unsafe_stage_loading():
+                loaded = AnalyzeText.load(path)
+
+            loaded.setEndpoint(updated_endpoint)
+            expected_url = updated_endpoint + "language/:analyze-text"
+            self.assertEqual(loaded.getUrl(), expected_url)
+            result = loaded.transform(
+                spark.createDataFrame([("I love it",)], ["text"])
+            ).head()
+
+            self.assertEqual([name for name, _ in hits], ["updated"])
+            request_path = hits[0][1]
+            self.assertTrue(request_path.startswith("/language/:analyze-text"))
+            self.assertIn("api-version", request_path)
+            self.assertIsNone(result.error)
+
+    def test_location_drops_directly_set_subscription_region(self):
+        stage = Translate().setLocation("eastus").setSubscriptionKey("k")
+        stage.set(stage.subscriptionRegion, "eastus")
+
+        stage.setLocation("westus2")
+
+        self.assertNotIn(stage.subscriptionRegion, stage._paramMap)
+        stage._transfer_params_to_java()
+        self.assertEqual(stage._java_obj.getSubscriptionRegion(), "westus2")
+
+    def test_loaded_location_url_survives_save_and_load(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original_path = os.path.join(directory, "original")
+            relocated_path = os.path.join(directory, "relocated")
+            self.analyze_text().setLocation("eastus").write().save(original_path)
+            with unsafe_stage_loading():
+                relocated = AnalyzeText.load(original_path)
+            relocated.setLocation("westus2")
+            relocated.write().save(relocated_path)
+            with unsafe_stage_loading():
+                restored = AnalyzeText.load(relocated_path)
+
+            expected_url = (
+                "https://westus2.api.cognitive.microsoft.com/" "language/:analyze-text"
+            )
+            self.assertEqual(relocated.getUrl(), expected_url)
+            self.assertEqual(restored.getUrl(), expected_url)
+
+    def test_loaded_custom_service_name_survives_save_and_load(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original_path = os.path.join(directory, "original")
+            updated_path = os.path.join(directory, "updated")
+            source = self.analyze_text().setCustomServiceName("saved-resource")
+            source.write().save(original_path)
+            with unsafe_stage_loading():
+                updated = AnalyzeText.load(original_path)
+            updated.setCustomServiceName("updated-resource")
+            updated.write().save(updated_path)
+            with unsafe_stage_loading():
+                restored = AnalyzeText.load(updated_path)
+
+            expected_url = (
+                "https://updated-resource.cognitiveservices.azure.com/"
+                "language/:analyze-text"
+            )
+            self.assertEqual(updated.getUrl(), expected_url)
+            self.assertEqual(restored.getUrl(), expected_url)
+
+    def test_fresh_internal_endpoint_default_syncs_python_url_and_copy(self):
+        stage = self.analyze_text().setDefaultInternalEndpoint("https://internal")
+        expected_url = "https://internal/cognitive/textanalytics/language/:analyze-text"
+
+        self.assertEqual(stage.getUrl(), stage._java_obj.getUrl())
+        self.assertEqual(stage.getUrl(), expected_url)
+        self.assertNotIn(stage.url, stage._paramMap)
+        self.assertEqual(stage.copy().getUrl(), expected_url)
+
+    def test_internal_endpoint_default_does_not_replace_explicit_url(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "explicit")
+            self.analyze_text().setEndpoint("https://explicit/").write().save(path)
+            with unsafe_stage_loading():
+                loaded = AnalyzeText.load(path)
+
+            loaded.setDefaultInternalEndpoint("https://internal")
+
+            expected_url = "https://explicit/language/:analyze-text"
+            self.assertEqual(loaded.getUrl(), expected_url)
+            self.assertEqual(loaded._java_obj.getUrl(), expected_url)
+            self.assertEqual(loaded._paramMap[loaded.url], expected_url)
+
+    def test_loaded_geography_url_survives_save_and_load(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original_path = os.path.join(directory, "original")
+            updated_path = os.path.join(directory, "updated")
+            CheckPointInPolygon().setGeography("us").write().save(original_path)
+            with unsafe_stage_loading():
+                updated = CheckPointInPolygon.load(original_path)
+            updated.setGeography("eu")
+            updated.write().save(updated_path)
+            with unsafe_stage_loading():
+                restored = CheckPointInPolygon.load(updated_path)
+
+            expected_url = "https://eu.atlas.microsoft.com/spatial/pointInPolygon/json"
+            self.assertEqual(updated.getUrl(), expected_url)
+            self.assertEqual(restored.getUrl(), expected_url)
+
+    def test_linked_service_resyncs_url_and_drops_stale_subscription_key(self):
+        stage = DocumentTranslator()
+        stage.set(stage.url, "https://saved/")
+        stage.set(stage.subscriptionKey, "saved-key")
+        stage.set(stage.serviceName, "saved-service")
+
+        class LinkedServiceStub:
+            def setLinkedService(self, _):
+                return self
+
+            def getUrl(self):
+                return "https://linked-service/"
+
+            def getServiceName(self):
+                return "linked-service"
+
+        with patch.object(stage, "_java_obj", LinkedServiceStub()):
+            stage.setLinkedService("linked-service")
+
+            self.assertEqual(stage.getUrl(), "https://linked-service/")
+            self.assertEqual(stage.getServiceName(), "linked-service")
+            self.assertNotIn(stage.subscriptionKey, stage._paramMap)
+
     def test_model_controls_reach_http_after_python_binding_and_prompt_reload(self):
         from pyspark.sql import functions as F
         from synapse.ml.services.openai.OpenAIChatCompletion import OpenAIChatCompletion

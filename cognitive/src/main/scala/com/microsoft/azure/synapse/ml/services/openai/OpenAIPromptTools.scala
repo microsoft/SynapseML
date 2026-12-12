@@ -156,12 +156,16 @@ trait HasOpenAIPromptToolOutput extends HasOpenAIToolParams with HasOpenAIToolCa
     } else {
       val resultsCol = F.col(OpenAIColumnUtils.resolvedColumnName(df, getToolResultsCol))
       val element = OpenAIToolColumns.toolResultsElement(toolResultsCol.name, columnType(df.schema, getToolResultsCol))
-      val taken = df.columns.toSet ++ promptOutputColumns
+      // The flag and copies below must also avoid the messages column, which is written after they are named.
+      val taken = df.columns.toSet ++ promptOutputColumns + getMessagesCol
       val flag = OpenAIColumnUtils.findUnusedColumnName(s"${uid}_hasToolResults")(taken)
-      // Existing output values are restored on rows without tool results.
-      val saved = promptOutputColumns.flatMap(name => OpenAIColumnUtils.findField(df.schema, name)).map { field =>
-        field -> OpenAIColumnUtils.findUnusedColumnName(s"${uid}_previous_${field.name}")(taken + flag)
-      }
+      // Existing output values are restored on rows without tool results, each from its own copy.
+      val saved = promptOutputColumns.flatMap(name => OpenAIColumnUtils.findField(df.schema, name))
+        .foldLeft(Vector.empty[(StructField, String)]) { (copies, field) =>
+          val copy = OpenAIColumnUtils.findUnusedColumnName(s"${uid}_previous_${field.name}")(
+            taken + flag ++ copies.map(_._2))
+          copies :+ (field -> copy)
+        }
       val prepared = saved.foldLeft(df.withColumn(flag, OpenAIToolColumns.hasToolResults(resultsCol))) {
         case (frame, (field, copy)) => frame.withColumn(copy, F.col(field.name))
       }

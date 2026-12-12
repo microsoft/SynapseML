@@ -202,4 +202,67 @@ class OpenAIChatCompletionToolsIntegrationSuite extends TestBase {
       assert(requests.size() === 1)
     }
   }
+
+  private def continuationPrompt(url: String, toolCallsCol: String): OpenAIPrompt = new OpenAIPrompt()
+    .setUrl(url)
+    .setDeploymentName("gpt-5.1")
+    .setSubscriptionKey("local-stub-key")
+    .setPromptTemplate("What is the weather in {city}?")
+    .setTools(ToolTestFixtures.WeatherToolJson)
+    .setToolCallsCol(toolCallsCol)
+    .setOutputCol("answer")
+    .setToolResultsCol("tool_results")
+    .setConcurrency(1)
+
+  /** Seattle answers its tool call; Boston has no tool results, so it sends no request. */
+  private def continuationInput(toolCallsCol: String): DataFrame = {
+    val needsTool = F.col("city") === "Seattle"
+    val call = F.struct(F.lit("call_a").as("call_id"), F.lit("get_weather").as("name"), F.lit("{}").as("arguments"))
+    Seq("Seattle", "Boston").toDF("city")
+      .withColumn("answer", F.when(!needsTool, F.lit("It is 24C in Boston.")))
+      .withColumn(toolCallsCol, F.when(needsTool, F.array(call)))
+      .withColumn("tool_results", F.when(needsTool,
+        F.array(F.struct(F.lit("call_a").as("call_id"), F.lit("20").as("output")))))
+  }
+
+  /** Runs a continuation pass, checks its schema against transformSchema and returns its rows by city. */
+  private def continued(prompt: OpenAIPrompt, input: DataFrame): Map[String, Row] = {
+    val output = prompt.transform(input)
+    val schema = prompt.transformSchema(input.schema)
+    assert(output.columns.toSeq === schema.fieldNames.toSeq)
+    assert(DataType.equalsStructurally(output.schema, schema, ignoreNullability = true))
+    byCity(output)
+  }
+
+  private def answers(rows: Map[String, Row]): Map[String, String] =
+    rows.map { case (city, row) => city -> row.getAs[String]("answer") }
+
+  private val continuedAnswers = Map("Seattle" -> "It is 20C in Seattle.", "Boston" -> "It is 24C in Boston.")
+
+  test("a continuation pass keeps each output when the input already uses a backup column name") {
+    withResponder(chatResponse) { (url, requests) =>
+      val prompt = continuationPrompt(url, "answer_1")
+      val input = continuationInput("answer_1")
+      assert(answers(continued(prompt, input)) === continuedAnswers)
+      // answer's backup then moves to <uid>_previous_answer_1, the backup name of the answer_1 column.
+      val backup = s"${prompt.uid}_previous_answer"
+      val rows = continued(prompt, input.withColumn(backup, F.lit("unrelated")))
+      assert(answers(rows) === continuedAnswers)
+      assert(rows("Boston").isNullAt(rows("Boston").fieldIndex("answer_1")))
+      assert(rows("Boston").getAs[String](backup) === "unrelated")
+      assert(requests.size() === 2)
+    }
+  }
+
+  // The messages column is written after the pass names its flag and backup columns.
+  Seq("hasToolResults", "previous_answer").foreach { internal =>
+    test(s"a continuation pass works when messagesCol has the name of its <uid>_$internal column") {
+      withResponder(chatResponse) { (url, requests) =>
+        val prompt = continuationPrompt(url, "tool_calls")
+        val rows = continued(prompt.setMessagesCol(s"${prompt.uid}_$internal"), continuationInput("tool_calls"))
+        assert(answers(rows) === continuedAnswers)
+        assert(requests.size() === 1)
+      }
+    }
+  }
 }

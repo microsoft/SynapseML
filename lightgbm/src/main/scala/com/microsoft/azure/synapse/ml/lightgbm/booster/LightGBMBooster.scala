@@ -407,23 +407,45 @@ class LightGBMBooster(val trainDataset: Option[LightGBMDataset] = None,
     predScoreToArray(classification, boosterHandler.scoredDataOutPtr.get().ptr, kind)
   }
 
-  def predictLeaf(features: Vector): Array[Double] = {
+  /** Predicts the leaf index in every tree. The features must have the size of the training data.
+    * @param features The feature vector.
+    * @return The leaf index in every tree.
+    */
+  def predictLeaf(features: Vector): Array[Double] = predictLeaf(features, disableShapeCheck = false)
+
+  /** Predicts the leaf index in every tree.
+    * @param features The feature vector.
+    * @param disableShapeCheck Whether to accept feature vectors whose size differs from the training data.
+    * @return The leaf index in every tree.
+    */
+  def predictLeaf(features: Vector, disableShapeCheck: Boolean): Array[Double] = {
     val kind = boosterHandler.leafIndexPredictConstant
     features match {
-      case dense: DenseVector => predictForMat(dense.toArray, kind, disableShapeCheck = false,
+      case dense: DenseVector => predictForMat(dense.toArray, kind, disableShapeCheck,
         boosterHandler.leafIndexDataLengthLongPtr.get().ptr, boosterHandler.leafIndexDataOutPtr.get().ptr)
-      case sparse: SparseVector => predictForCSR(sparse, kind, disableShapeCheck = false,
+      case sparse: SparseVector => predictForCSR(sparse, kind, disableShapeCheck,
         boosterHandler.leafIndexDataLengthLongPtr.get().ptr, boosterHandler.leafIndexDataOutPtr.get().ptr)
     }
     predLeafToArray(boosterHandler.leafIndexDataOutPtr.get().ptr)
   }
 
-  def featuresShap(features: Vector): Array[Double] = {
+  /** Computes the SHAP feature contributions. The features must have the size of the training data.
+    * @param features The feature vector.
+    * @return Each feature's contribution followed by the expected value, repeated per class for multiclass.
+    */
+  def featuresShap(features: Vector): Array[Double] = featuresShap(features, disableShapeCheck = false)
+
+  /** Computes the SHAP feature contributions.
+    * @param features The feature vector.
+    * @param disableShapeCheck Whether to accept feature vectors whose size differs from the training data.
+    * @return Each feature's contribution followed by the expected value, repeated per class for multiclass.
+    */
+  def featuresShap(features: Vector, disableShapeCheck: Boolean): Array[Double] = {
     val kind = boosterHandler.contribPredictConstant
     features match {
-      case dense: DenseVector => predictForMat(dense.toArray, kind, disableShapeCheck = false,
+      case dense: DenseVector => predictForMat(dense.toArray, kind, disableShapeCheck,
         boosterHandler.shapDataLengthLongPtr.get().ptr, boosterHandler.shapDataOutPtr.get().ptr)
-      case sparse: SparseVector => predictForCSR(sparse, kind, disableShapeCheck = false,
+      case sparse: SparseVector => predictForCSR(sparse, kind, disableShapeCheck,
         boosterHandler.shapDataLengthLongPtr.get().ptr, boosterHandler.shapDataOutPtr.get().ptr)
     }
     shapToArray(boosterHandler.shapDataOutPtr.get().ptr)
@@ -533,7 +555,8 @@ class LightGBMBooster(val trainDataset: Option[LightGBMDataset] = None,
     LightGBMUtils.validate(
       lightgbmlib.LGBM_BoosterPredictForCSRSingle(
         sparseVector.indices, sparseVector.values,
-        sparseVector.numNonzeros,
+        // Every stored entry, including stored zeros; numNonzeros would cut entries off the end of the row
+        sparseVector.numActives,
         boosterHandler.boosterPtr, dataInt32bitType, data64bitType, 2, numCols,
         kind, this.startIteration, this.numIterations, datasetParams,
         dataLengthLongPtr, dataOutPtr), "Booster Predict")
