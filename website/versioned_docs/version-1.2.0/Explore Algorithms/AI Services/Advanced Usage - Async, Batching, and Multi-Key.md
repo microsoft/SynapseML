@@ -143,7 +143,7 @@ results = analyzer.setSubscriptionKeyCol("key").transform(image_df2)
 
 
 ```
-display(results.select("key", "analysis_results.description.captions.text"))
+display(results.select("image", "analysis_results.description.captions.text"))
 ```
 
 ## Learn More
