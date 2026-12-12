@@ -235,6 +235,45 @@ class TestServiceParamPythonBridge(unittest.TestCase):
             self.assertEqual(stage.getServiceName(), "linked-service")
             self.assertNotIn(stage.subscriptionKey, stage._paramMap)
 
+    @staticmethod
+    def document_translator_url(service_name):
+        # The URL that the Scala DocumentTranslator.setServiceName builds.
+        return DocumentTranslator()._java_obj.setServiceName(service_name).getUrl()
+
+    def test_document_translator_service_name_sets_url(self):
+        expected_url = self.document_translator_url("mytranslator")
+        self.assertTrue(
+            expected_url.startswith("https://mytranslator.cognitiveservices.azure.com/")
+        )
+        self.assertTrue(expected_url.endswith("/translator/text/batch/v1.0/batches"))
+
+        stage = DocumentTranslator().setServiceName("mytranslator")
+
+        self.assertEqual(stage.getServiceName(), "mytranslator")
+        self.assertEqual(stage.getUrl(), expected_url)
+        self.assertEqual(stage.copy().getUrl(), expected_url)
+        stage._transfer_params_to_java()
+        self.assertEqual(stage._java_obj.getUrl(), expected_url)
+
+    def test_loaded_document_translator_service_name_survives_save_and_load(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original_path = os.path.join(directory, "original")
+            updated_path = os.path.join(directory, "updated")
+            DocumentTranslator().setUrl(
+                self.document_translator_url("saved-translator")
+            ).write().save(original_path)
+            with unsafe_stage_loading():
+                updated = DocumentTranslator.load(original_path)
+            updated.setServiceName("updated-translator")
+            updated.write().save(updated_path)
+            with unsafe_stage_loading():
+                restored = DocumentTranslator.load(updated_path)
+
+            expected_url = self.document_translator_url("updated-translator")
+            self.assertEqual(updated.getUrl(), expected_url)
+            self.assertEqual(restored.getUrl(), expected_url)
+            self.assertEqual(restored.getServiceName(), "updated-translator")
+
     def test_model_controls_reach_http_after_python_binding_and_prompt_reload(self):
         from pyspark.sql import functions as F
         from synapse.ml.services.openai.OpenAIChatCompletion import OpenAIChatCompletion

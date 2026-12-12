@@ -159,6 +159,21 @@ class DocumentTranslator(override val uid: String) extends CognitiveServicesBase
     setUrl(s"https://$getServiceName.cognitiveservices.azure.$domain/" + urlPath)
   }
 
+  override def pyAdditionalMethods: String = {
+    val docQuotes = "\"\"\""
+    super.pyAdditionalMethods + s"""
+      |def setServiceName(self, value):
+      |    $docQuotes
+      |    Args:
+      |        serviceName: Translator resource name; also sets url to its batch translation endpoint
+      |    $docQuotes
+      |    self._java_obj = self._java_obj.setServiceName(value)
+      |    self._set(serviceName=value)
+      |    self._set(url=self._java_obj.getUrl())
+      |    return self
+      |""".stripMargin
+  }
+
   def urlPath: String = "/translator/text/batch/v1.0/batches"
 
   override def transform(dataset: Dataset[_]): DataFrame = {
