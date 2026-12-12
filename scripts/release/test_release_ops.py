@@ -2849,6 +2849,32 @@ def test_real_build_response_validation_is_fail_closed(cli, corruption):
     assert len(cli.remote.queued) == 1
 
 
+@pytest.mark.parametrize(
+    "change, accepted",
+    [("omit-name", True), ("other-name", False), ("omit-type", False)],
+)
+def test_build_repository_name_may_be_omitted_but_not_contradicted(
+    cli, change, accepted
+):
+    # Azure omits repository.name on builds of GitHub-backed pipelines.
+    plan = release_plan(families=["maven"], repositories=["oss"])
+    cli.remote.missing = {("oss", "maven")}
+    assert cli(plan=plan, apply=True)[0] == 1
+    repository = cli.remote.builds[101]["repository"] = dict(
+        cli.remote.builds[101]["repository"]
+    )
+    if change == "omit-name":
+        del repository["name"]
+    elif change == "other-name":
+        repository["name"] = "other/repository"
+    else:
+        del repository["type"]
+    cli(plan=plan, apply=True)
+    status = action(saved(cli), "oss", "maven")["status"]
+    assert (status != "unknown") is accepted
+    assert len(cli.remote.queued) == 1
+
+
 @pytest.mark.parametrize("bad_response", [{}, [], {"id": True}, {"id": "101"}])
 def test_invalid_queue_responses_preserve_unknown_intent(cli, bad_response):
     plan = release_plan(families=["pip"], repositories=["oss"])

@@ -1880,6 +1880,10 @@ def _validate_build(plan, action, build, remote):
     for field in ("id", "type", "name"):
         if not isinstance(expected_repo.get(field), str) or not expected_repo[field]:
             raise ReleaseError("Azure pipeline returned an invalid repository identity")
+        # Azure omits repository.name on builds of GitHub-backed pipelines;
+        # id and type still have to match.
+        if field == "name" and field not in repository:
+            continue
         if repository.get(field) != expected_repo[field]:
             raise ReleaseError("Azure build repository does not match its pipeline")
     if action["kind"] == "maven":
