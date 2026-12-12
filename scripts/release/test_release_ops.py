@@ -3921,6 +3921,28 @@ def test_verify_cli_consumes_driver_state_as_producer_evidence(
     assert len(cli.remote.queued) == 1
 
 
+def test_completed_build_without_repository_name_exports_producer_evidence(
+    cli, monkeypatch, capsys
+):
+    plan = release_plan(families=["upack"], repositories=["oss"])
+    cli.remote.missing = {("oss", "upack")}
+    assert cli(plan=plan, apply=True)[0] == 1
+    cli.remote.succeed(101, plan, "oss", ["upack"])
+    build = cli.remote.builds[101]
+    build["repository"] = {
+        key: value for key, value in build["repository"].items() if key != "name"
+    }
+    monkeypatch.setattr(ops, "AzureRemote", lambda: cli.remote)
+    assert (
+        verify.main(["--plan", str(cli.plan), "--state", str(cli.state), "--json"]) == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert "name" not in report["producer_evidence"]["runs"][0]["build"]["repository"]
+    verify.validate_evidence(plan, report)
+    ops.validate_producer_evidence(plan, report)
+    assert len(cli.remote.queued) == 1
+
+
 @pytest.mark.parametrize("corruption", ["format", "items", "id", "size", "references"])
 def test_pipeline_artifact_manifest_validation_fails_closed(monkeypatch, corruption):
     remote = ops.AzureRemote()

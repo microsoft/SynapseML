@@ -3335,7 +3335,11 @@ def _evidence_build(build, operation):
     return {
         "id": build["id"],
         "definition": {"id": build["definition"]["id"]},
-        "repository": {key: build["repository"][key] for key in ("id", "name", "type")},
+        "repository": {
+            key: build["repository"][key]
+            for key in ("id", "name", "type")
+            if key in build["repository"]
+        },
         "sourceBranch": build["sourceBranch"],
         "sourceVersion": build["sourceVersion"],
         "templateParameters": normalized_parameters,
@@ -3468,7 +3472,7 @@ def validate_producer_evidence(plan, report):
             or not isinstance(build.get("definition"), dict)
             or set(build["definition"]) != {"id"}
             or not isinstance(build.get("repository"), dict)
-            or set(build["repository"]) != {"id", "name", "type"}
+            or set(build["repository"]) not in ({"id", "type"}, {"id", "name", "type"})
             or not isinstance(definition, dict)
             or set(definition) != {"id", "repository"}
             or not isinstance(definition["repository"], dict)
