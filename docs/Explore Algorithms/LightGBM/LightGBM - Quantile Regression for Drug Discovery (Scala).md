@@ -42,7 +42,7 @@ Traditional machine learning regression models optimize for **Mean Squared Error
 |---|---:|---|
 | Scala | 2.12.17 | Standalone build version; use the Scala 2.12 SynapseML artifact (`synapseml_2.12`) |
 | Spark | 3.5.0 | Standalone build version; use a compatible Spark 3.5 runtime |
-| SynapseML | `com.microsoft.azure:synapseml_2.12:1.1.3` | Verify runtime supports this coordinate; managed runtimes may have different preinstalled versions |
+| SynapseML | `com.microsoft.azure:synapseml_2.12:1.2.0` | Verify runtime supports this coordinate; managed runtimes may have different preinstalled versions |
 | Hadoop connector (if using wasbs://) | org.apache.hadoop:hadoop-azure:3.3.4 | Required only for standalone clusters reading wasbs:// blobs |
 
 ---
@@ -65,21 +65,21 @@ If you are transitioning from the Python SynapseML tutorial, keep these key diff
 
 To use LightGBM in Spark Scala, attach the SynapseML Maven coordinate to your Spark cluster or include it in your build configuration:
 
-* **Maven Coordinate:** `com.microsoft.azure:synapseml_2.12:1.1.3`
-* **Spark Packages:** `com.microsoft.azure:synapseml_2.12:1.1.3`
+* **Maven Coordinate:** `com.microsoft.azure:synapseml_2.12:1.2.0`
+* **Spark Packages:** `com.microsoft.azure:synapseml_2.12:1.2.0`
 * **Repository:** `https://mmlspark.blob.core.windows.net/maven`
 
 ### Spark Shell / Databricks / Synapse Configuration
 When launching `spark-shell` or `spark-submit`, include the package:
 ```bash
-spark-shell --packages com.microsoft.azure:synapseml_2.12:1.1.3 \
+spark-shell --packages com.microsoft.azure:synapseml_2.12:1.2.0 \
             --repositories https://mmlspark.blob.core.windows.net/maven
 ```
 
 > **Note for Standalone Spark users (Option B — `wasbs://` dataset):** If you intend to use **Option B** (reading the public LibSVM dataset over Azure Blob Storage via `wasbs://`), you must also include the `hadoop-azure` connector. Managed cloud platforms (Databricks, Azure Synapse) pre-install this driver, but **standalone Apache Spark does not include it by default**. Add `org.apache.hadoop:hadoop-azure:3.3.4` to `--packages`:
 > ```bash
 > spark-shell \
->   --packages com.microsoft.azure:synapseml_2.12:1.1.3,org.apache.hadoop:hadoop-azure:3.3.4 \
+>   --packages com.microsoft.azure:synapseml_2.12:1.2.0,org.apache.hadoop:hadoop-azure:3.3.4 \
 >   --repositories https://mmlspark.blob.core.windows.net/maven
 > ```
 > Without this, Spark will throw `ClassNotFoundException: org.apache.hadoop.fs.azure.NativeAzureFileSystem$Secure`.
@@ -153,7 +153,7 @@ SynapseML also hosts the classic benchmark Triazines QSAR dataset (predicting in
 
 > LibSVM supplies a `features` vector and a `label` column (renamed to `pIC50` below), so this path does not need `VectorAssembler`.
 >
-> Standalone Apache Spark also needs Hadoop's Azure connector to read `wasbs://` URLs. For Spark 3.5.0 with Hadoop 3.3.4, use `--packages com.microsoft.azure:synapseml_2.12:1.1.3,org.apache.hadoop:hadoop-azure:3.3.4` with the Maven repository from Step 1. On managed clusters, use the connector supplied by the runtime or match the connector to the runtime's Hadoop version.
+> Standalone Apache Spark also needs Hadoop's Azure connector to read `wasbs://` URLs. For Spark 3.5.0 with Hadoop 3.3.4, use `--packages com.microsoft.azure:synapseml_2.12:1.2.0,org.apache.hadoop:hadoop-azure:3.3.4` with the Maven repository from Step 1. On managed clusters, use the connector supplied by the runtime or match the connector to the runtime's Hadoop version.
 
 ```scala
 // Load benchmark Triazines QSAR dataset (requires cluster network connectivity)
@@ -364,7 +364,7 @@ libraryDependencies ++= Seq(
   "org.apache.spark" %% "spark-core" % sparkVersion % "provided",
   "org.apache.spark" %% "spark-sql"  % sparkVersion % "provided",
   "org.apache.spark" %% "spark-mllib" % sparkVersion % "provided",
-  "com.microsoft.azure" % "synapseml_2.12" % "1.1.3"
+  "com.microsoft.azure" % "synapseml_2.12" % "1.2.0"
 )
 ```
 
@@ -459,7 +459,7 @@ spark-submit \
   --class com.example.drugdiscovery.QSARQuantileApp \
   --master 'local[*]' \
   --deploy-mode client \
-  --packages com.microsoft.azure:synapseml_2.12:1.1.3 \
+  --packages com.microsoft.azure:synapseml_2.12:1.2.0 \
   --repositories https://mmlspark.blob.core.windows.net/maven \
   target/scala-2.12/synapseml-lightgbm-qsar-standalone_2.12-1.0.0.jar
 
@@ -468,7 +468,7 @@ spark-submit \
   --class com.example.drugdiscovery.QSARQuantileApp \
   --master spark://spark-master:7077 \
   --deploy-mode client \
-  --packages com.microsoft.azure:synapseml_2.12:1.1.3 \
+  --packages com.microsoft.azure:synapseml_2.12:1.2.0 \
   --repositories https://mmlspark.blob.core.windows.net/maven \
   target/scala-2.12/synapseml-lightgbm-qsar-standalone_2.12-1.0.0.jar
 
@@ -477,7 +477,7 @@ spark-submit \
   --class com.example.drugdiscovery.QSARQuantileApp \
   --master yarn \
   --deploy-mode client \
-  --packages com.microsoft.azure:synapseml_2.12:1.1.3 \
+  --packages com.microsoft.azure:synapseml_2.12:1.2.0 \
   --repositories https://mmlspark.blob.core.windows.net/maven \
   target/scala-2.12/synapseml-lightgbm-qsar-standalone_2.12-1.0.0.jar
 ```
@@ -494,7 +494,7 @@ For Databricks or Azure Synapse, use the platform's supported JAR submission mec
   - Example:
     ```bash
     spark-shell \
-      --packages com.microsoft.azure:synapseml_2.12:1.1.3,org.apache.hadoop:hadoop-azure:3.3.4 \
+      --packages com.microsoft.azure:synapseml_2.12:1.2.0,org.apache.hadoop:hadoop-azure:3.3.4 \
       --repositories https://mmlspark.blob.core.windows.net/maven
     ```
 
@@ -506,7 +506,7 @@ For Databricks or Azure Synapse, use the platform's supported JAR submission mec
 ## Summary
 
 In this guide, you learned how to:
-1. Configure SynapseML LightGBM in Apache Spark Scala using current coordinates (`com.microsoft.azure:synapseml_2.12:1.1.3`).
+1. Configure SynapseML LightGBM in Apache Spark Scala using current coordinates (`com.microsoft.azure:synapseml_2.12:1.2.0`).
 2. Translate PySpark syntax to idiomatic Scala using fluent setter methods (`.setParam()`).
 3. Model biological activity ($pIC_{50}$) with Quantile Regression to estimate uncertainty intervals ($q_{20}, q_{50}, q_{80}$).
 4. Calculate empirical coverage and evaluate prediction accuracy with Spark ML's `RegressionEvaluator`.
