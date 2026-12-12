@@ -62,6 +62,8 @@ SELF_ANCHORED = [
     "SYNAPSEML_VERSION={V}",
     'SYNAPSEML_VERSION="{V}"',
     'SYNAPSEML_VERSION", "{V}"',
+    'SYNAPSEML_VERSION="{V}-spark4.1"',
+    'SYNAPSEML_VERSION", "{V}-spark4.1"',
     "mmlspark/release:{V}",
     "/docs/{V}/",
     "version-{V}-blue",
