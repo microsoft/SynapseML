@@ -24,6 +24,7 @@ trait HasSetGeography extends Wrappable with HasURL with HasUrlPath {
     """
       |def setGeography(self, value):
       |    self._java_obj = self._java_obj.setGeography(value)
+      |    self._set(url=self._java_obj.getUrl())
       |    return self
       |""".stripMargin
   }

@@ -14,6 +14,9 @@ trait ParamEquality[T] extends Param[T] {
 
 object ModelEquality {
 
+  // Default values of these params usually contain the stage's UID, so equal models can differ in them.
+  private val UidDefaultedParams = Set("inputCol", "outputCol", "errorCol", "featuresCol", "toolCallsCol")
+
   /** Similarity of two strings as the Jaccard index over their character bigrams. */
   def jaccardSimilarity(s1: String, s2: String): Double = {
     // Sets of the whole strings would only ever yield 1.0 or 0.0, making this a strict
@@ -38,7 +41,7 @@ object ModelEquality {
       p1 match {
         case pe1: ParamEquality[_] =>
           pe1.assertEquality(v1, v2)
-        case _ if Set("inputCol", "outputCol", "errorCol", "featuresCol")(paramName) => // These usually have UIDs
+        case _ if UidDefaultedParams(paramName) =>
           assert(v1.asInstanceOf[String].length == v2.asInstanceOf[String].length, s"$v1 != $v2")
         case _ if Set("defaultListenPort")(paramName) => // Randomly assigned ports in LightGBM
           assert(v1.asInstanceOf[Int] > 0 && v1.asInstanceOf[Int] > 0)

@@ -31,6 +31,7 @@ import scala.collection.JavaConverters._
 import scala.collection.mutable
 import scala.language.existentials
 
+// scalastyle:off file.size.limit
 trait HasServiceParams extends Params {
   def getVectorParam(p: ServiceParam[_]): String = {
     this.getOrDefault(p).right.get
@@ -157,6 +158,8 @@ trait HasSubscriptionKey extends HasServiceParams {
 
   def setSubscriptionKeyCol(v: String): this.type = setVectorParam(subscriptionKey, v)
 
+  private[ml] def setDefaultSubscriptionKey(v: String): this.type = setDefault(subscriptionKey -> Left(v))
+
 }
 
 trait HasAADToken extends HasServiceParams {
@@ -232,6 +235,12 @@ trait HasCustomHeaders extends HasServiceParams {
     setScalarParam(customHeaders, ServiceAuthHeaders.sanitizeHeaderMap(v))
   }
 
+  def getCustomHeaders: Map[String, String] = getScalarParam(customHeaders)
+
+  def setCustomHeadersCol(value: String): this.type = setVectorParam(customHeaders, value)
+
+  def getCustomHeadersCol: String = getVectorParam(customHeaders)
+
   // For Pyspark compatibility accept Java HashMap as input to parameter
   // py4J only natively supports conversions from Python Dict to Java HashMap. A null HashMap is
   // handled here (never dereferenced) and null keys/values are dropped by the Scala overload above.
@@ -287,14 +296,17 @@ trait HasCustomCogServiceDomain extends Wrappable with HasURL with HasUrlPath {
   override def pyAdditionalMethods: String = super.pyAdditionalMethods + {
     """def setCustomServiceName(self, value):
       |    self._java_obj = self._java_obj.setCustomServiceName(value)
+      |    self._set(url=self._java_obj.getUrl())
       |    return self
       |
       |def setEndpoint(self, value):
       |    self._java_obj = self._java_obj.setEndpoint(value)
+      |    self._set(url=self._java_obj.getUrl())
       |    return self
       |
       |def setDefaultInternalEndpoint(self, value):
       |    self._java_obj = self._java_obj.setDefaultInternalEndpoint(value)
+      |    self._setDefault(url=self._java_obj.getDefault(self._java_obj.getParam("url")).get())
       |    return self
       |
       |def _transform(self, dataset: DataFrame) -> DataFrame:
@@ -338,7 +350,9 @@ object URLEncodingUtils {
 }
 
 private[ml] object ServiceAuthHeaders {
-  private[ml] case class Resolution(headers: Map[String, String], usesFabricFallback: Boolean)
+  private[ml] case class Resolution(headers: Map[String, String],
+                                    usesFabricFallback: Boolean,
+                                    usesSubscriptionKey: Boolean)
 
   private[ml] def nonBlank(value: String): Boolean = value != null && value.trim.nonEmpty
 
@@ -357,6 +371,16 @@ private[ml] object ServiceAuthHeaders {
   // underlying map all collapse to empty before the same null-key/null-value normalization.
   private def sanitizeHeaderMap(headers: Option[Map[String, String]]): Map[String, String] =
     sanitizeHeaderMap(Option(headers).flatten.orNull)
+
+  private[ml] def hasEmbeddedCredential(headers: Option[Map[String, String]], keyHeader: String,
+                                        aadHeader: String): Boolean =
+    sanitizeHeaderMap(headers).exists { case (name, value) =>
+      (name.equalsIgnoreCase(keyHeader) || name.equalsIgnoreCase(aadHeader)) && nonBlank(value) }
+
+  private def addContentType(headers: mutable.Map[String, String], value: String): Unit = {
+    headers.keys.filter(_.equalsIgnoreCase("Content-Type")).toSeq.foreach(headers.remove)
+    headers += ("Content-Type" -> value)
+  }
 
   // Deterministically select a non-blank credential embedded in customHeaders for one canonical
   // auth header name, canonicalizing its casing. Blank values are ignored and mixed-case duplicates
@@ -386,20 +410,15 @@ private[ml] object ServiceAuthHeaders {
     def isAuthHeaderName(name: String): Boolean =
       name.equalsIgnoreCase(subscriptionKeyHeaderName) || name.equalsIgnoreCase(aadHeaderName)
 
-    // Resolve exactly one auth header across every credential source in a single, case-insensitive
-    // precedence step. Blank values are skipped so they cannot suppress a valid lower-priority
-    // credential, and the automatic Fabric fallback ranks below a credential embedded in
-    // customHeaders (matching how management-index requests, which have no fallback, resolve auth).
-    // fabricFallbackAuthHeader is by-name and lowest priority, so it is evaluated only when every
-    // higher-priority source above is absent. A fallback that acquires a token (and may throw) is
-    // therefore never run while a subscription key, AAD token, explicit custom-auth header, or an
-    // embedded customHeaders credential is present.
-    val explicitAuthHeader: Option[(String, String)] = subscriptionKey.filter(nonBlank)
-      .map(value => subscriptionKeyHeaderName -> value)
-      .orElse(aadToken.filter(nonBlank).map(value => aadHeaderName -> ("Bearer " + value)))
-      .orElse(customAuthHeader.filter(nonBlank).map(value => aadHeaderName -> value))
-      .orElse(embeddedCredential(providedCustomHeaders, subscriptionKeyHeaderName))
-      .orElse(embeddedCredential(providedCustomHeaders, aadHeaderName))
+    // Select one non-blank credential and retain its source even when the auth header names coincide.
+    // The by-name Fabric fallback is evaluated only when no explicit or embedded credential exists.
+    val explicitAuth: Option[((String, String), Boolean)] = subscriptionKey.filter(nonBlank)
+      .map(value => (subscriptionKeyHeaderName -> value) -> true)
+      .orElse(aadToken.filter(nonBlank).map(value => (aadHeaderName -> ("Bearer " + value)) -> false))
+      .orElse(customAuthHeader.filter(nonBlank).map(value => (aadHeaderName -> value) -> false))
+      .orElse(embeddedCredential(providedCustomHeaders, subscriptionKeyHeaderName).map(_ -> true))
+      .orElse(embeddedCredential(providedCustomHeaders, aadHeaderName).map(_ -> false))
+    val explicitAuthHeader = explicitAuth.map(_._1)
     val fabricAuthHeader = if (explicitAuthHeader.isDefined) {
       None
     } else {
@@ -426,11 +445,12 @@ private[ml] object ServiceAuthHeaders {
         headers += (headerName -> headerValue)
       }
     }
-    contentType.filterNot(StringUtils.isEmpty).foreach(value => headers += ("Content-Type" -> value))
+    contentType.filterNot(StringUtils.isEmpty).foreach(value => addContentType(headers, value))
 
     Resolution(
       new scala.collection.immutable.TreeMap[String, String]() ++ headers,
-      usesFabricFallback = fabricAuthHeader.isDefined)
+      usesFabricFallback = fabricAuthHeader.isDefined,
+      usesSubscriptionKey = explicitAuth.exists(_._2))
   }
 
   def build(subscriptionKey: Option[String],
@@ -585,20 +605,23 @@ trait HasCognitiveServiceInput extends HasURL with HasSubscriptionKey with HasAA
     resolveServiceAuthHeaders(row, addContentType, fabricFallbackAuthHeader).headers
   }
 
+  // A key that is only a default, such as a scoped AIDefaults key, is a fallback: any other credential for the
+  // row wins, whether an AAD token, a custom auth header, or a credential embedded in the custom headers.
+  private[ml] def defaultKeyYields(token: Option[String], customAuth: Option[String],
+                                   custom: Option[Map[String, String]]): Boolean =
+    !isSet(subscriptionKey) && (Seq(token, customAuth).flatten.exists(ServiceAuthHeaders.nonBlank) ||
+      ServiceAuthHeaders.hasEmbeddedCredential(custom, subscriptionKeyHeaderName, aadHeaderName))
+
   private def resolveServiceAuthHeaders(
       row: Row,
       addContentType: Boolean,
       fabricFallbackAuthHeader: => Option[String]): ServiceAuthHeaders.Resolution = {
-    ServiceAuthHeaders.resolve(
-      getHeaderStringValueOpt(row, subscriptionKey),
-      subscriptionKeyHeaderName,
-      aadHeaderName,
-      getHeaderStringValueOpt(row, AADToken),
-      getCustomAuthHeader(row),
-      getCustomHeaders(row),
-      fabricFallbackAuthHeader,
-      getHeaderMapValueOpt(row, telemHeaders),
-      if (addContentType) Option(contentType(row)) else None)
+    val key = getHeaderStringValueOpt(row, subscriptionKey)
+    val (token, customAuth, custom) = (getHeaderStringValueOpt(row, AADToken), getCustomAuthHeader(row),
+      getCustomHeaders(row))
+    ServiceAuthHeaders.resolve(key.filterNot(_ => defaultKeyYields(token, customAuth, custom)),
+      subscriptionKeyHeaderName, aadHeaderName, token, customAuth, custom, fabricFallbackAuthHeader,
+      getHeaderMapValueOpt(row, telemHeaders), if (addContentType) Option(contentType(row)) else None)
   }
 
   protected def inputFunc(schema: StructType): Row => Option[HttpRequestBase] = {
@@ -645,6 +668,12 @@ trait HasSetLinkedService extends Wrappable with HasURL with HasSubscriptionKey 
     """
       |def setLinkedService(self, value):
       |    self._java_obj = self._java_obj.setLinkedService(value)
+      |    self._set(url=self._java_obj.getUrl())
+      |    self._paramMap.pop(self.subscriptionKey, None)
+      |    if self.hasParam("subscriptionRegion"):
+      |        self._paramMap.pop(self.subscriptionRegion, None)
+      |    if self.hasParam("serviceName"):
+      |        self._set(serviceName=self._java_obj.getServiceName())
       |    return self
       |""".stripMargin
   }
@@ -688,6 +717,9 @@ trait HasSetLocation extends Wrappable with HasURL with HasUrlPath with DomainHe
     """
       |def setLocation(self, value):
       |    self._java_obj = self._java_obj.setLocation(value)
+      |    self._set(url=self._java_obj.getUrl())
+      |    if self.hasParam("subscriptionRegion"):
+      |        self._paramMap.pop(self.subscriptionRegion, None)
       |    return self
       |""".stripMargin
   }
