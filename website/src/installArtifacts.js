@@ -1,4 +1,4 @@
-const version = "1.1.3";
+const version = "1.2.0";
 // Update only for an explicitly included and verified Spark 4.0 release.
 const spark40Version = "1.1.3";
 const pythonPackage = `synapseml==${version}`;
