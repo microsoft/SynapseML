@@ -5,6 +5,8 @@ package com.microsoft.azure.synapse.ml.services.openai
 
 import com.microsoft.azure.synapse.ml.io.http.ErrorUtils
 import org.apache.spark.ml.param.Param
+import org.apache.spark.sql.api.java.UDF4
+import org.apache.spark.sql.expressions.UserDefinedFunction
 import org.apache.spark.sql.{Column, DataFrame, Encoders, Row, functions => F}
 import org.apache.spark.sql.types.{ArrayType, DataType, StringType, StructField, StructType}
 import spray.json.{JsObject, JsString}
@@ -189,7 +191,7 @@ trait HasOpenAIPromptToolOutput extends HasOpenAIToolParams with HasOpenAIToolCa
         case Left(json) => F.lit(json)
         case Right(column) => F.col(column)
       }.getOrElse(F.lit(null).cast(StringType)) //scalastyle:ignore null
-      val chatTurn = F.udf(OpenAIPromptTools.chatTurn _)
+      val chatTurn = OpenAIPromptTools.ChatTurnUdf
       val turnError = F.col(built).getField("_2")
       val error = F.when(turnError.isNotNull, F.struct(turnError.as("response"),
         F.lit(null).cast(ErrorUtils.ErrorSchema("status").dataType).as("status"))) //scalastyle:ignore null
@@ -236,6 +238,24 @@ private[openai] object OpenAIPromptTools {
       OpenAIPromptChatToolCall(callId(call), "function", Some(OpenAIChatFunctionCall(name, arguments)), None)
     }
   }
+
+  /** [[chatTurn]] as a UDF.
+    *
+    * Uses the untyped Java UDF API: Spark 4.0 cannot build a typed-UDF input encoder for an
+    * unbound Row nested inside an array, and fails with
+    * `scala.MatchError: AgnosticEncoders$UnboundRowEncoder$`.
+    */
+  private[openai] lazy val ChatTurnUdf: UserDefinedFunction = {
+    type RowSeq = scala.collection.Seq[Row]
+    F.udf(new UDF4[RowSeq, RowSeq, RowSeq, String, (Seq[OpenAIPromptChatMessage], String)] {
+      override def call(messages: RowSeq, toolCalls: RowSeq, toolResults: RowSeq,
+                        toolsJson: String): (Seq[OpenAIPromptChatMessage], String) =
+        chatTurn(immutableRows(messages), immutableRows(toolCalls), immutableRows(toolResults), toolsJson)
+    }, Encoders.product[(Seq[OpenAIPromptChatMessage], String)].schema)
+  }
+
+  private[openai] def immutableRows(rows: scala.collection.Seq[Row]): Seq[Row] =
+    Option(rows).map(_.toSeq).orNull //scalastyle:ignore null
 
   /** Rebuilt Chat messages for one row, or the row error; null messages mean no request. */
   def chatTurn(messages: Seq[Row], toolCalls: Seq[Row], toolResults: Seq[Row],

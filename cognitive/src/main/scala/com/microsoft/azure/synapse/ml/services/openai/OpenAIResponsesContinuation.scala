@@ -3,6 +3,7 @@
 
 package com.microsoft.azure.synapse.ml.services.openai
 
+import org.apache.spark.sql.api.java.UDF3
 import org.apache.spark.sql.{Column, Row, functions => F}
 import org.apache.spark.sql.types.{DataType, StringType, StructType}
 
@@ -44,13 +45,17 @@ private[openai] trait OpenAIResponsesContinuation {
       val items = get(inputItemsCol).map(F.col).getOrElse(F.lit(null).cast(StringType)) //scalastyle:ignore null
       val results = normalizedToolResults(schema)
         .getOrElse(F.lit(null).cast(OpenAIToolColumns.ToolResultStructType)) //scalastyle:ignore null
-      val validate = F.udf((itemsValue: String, resultRows: Seq[Row], hasStoredContext: Boolean) =>
-        OpenAIToolValidation.errorMessage {
-          val replayItems = OpenAIToolUtils.parseInputItems(itemsValue)
-          val functionOutputs = OpenAIToolColumns.toFunctionCallOutputs(resultRows)
-          require(functionOutputs.isEmpty || replayItems.nonEmpty || hasStoredContext,
-            "tool results need a previous_response_id, a conversation, or inputItemsCol replay items in the same row")
-        })
+      // Untyped Java UDF: Spark 4.0 cannot encode an unbound Row nested in an array as a typed-UDF input.
+      val validate = F.udf(new UDF3[String, scala.collection.Seq[Row], Boolean, String] {
+        override def call(itemsValue: String, resultRows: scala.collection.Seq[Row],
+                          hasStoredContext: Boolean): String =
+          OpenAIToolValidation.errorMessage {
+            val replayItems = OpenAIToolUtils.parseInputItems(itemsValue)
+            val functionOutputs = OpenAIToolColumns.toFunctionCallOutputs(OpenAIPromptTools.immutableRows(resultRows))
+            require(functionOutputs.isEmpty || replayItems.nonEmpty || hasStoredContext,
+              "tool results need a previous_response_id, a conversation, or inputItemsCol replay items in the same row")
+          }
+      }, StringType)
       Some(F.coalesce(toolErrors.toSeq :+ validate(items, results, storedContextColumn): _*))
     }
   }
