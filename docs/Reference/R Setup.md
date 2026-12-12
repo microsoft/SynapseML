@@ -65,16 +65,16 @@ sparklyr connections, `sparklyr.shell.repositories` supplies the repository to
 registration from overriding it:
 
 > The examples below use Spark 3.5 / Scala 2.12 with
-> `com.microsoft.azure:synapseml_2.12:1.1.3`. For Spark 4.0 use
+> `com.microsoft.azure:synapseml_2.12:1.2.0`. For Spark 4.0 use
 > `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0`; for Spark 4.1 use
-> `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.1`.
+> `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1`.
 
 ```R
 library(sparklyr)
 library(dplyr)
 
 config <- spark_config()
-config$sparklyr.defaultPackages <- "com.microsoft.azure:synapseml_2.12:1.1.3"
+config$sparklyr.defaultPackages <- "com.microsoft.azure:synapseml_2.12:1.2.0"
 config$sparklyr.shell.repositories <- "https://mmlspark.blob.core.windows.net/maven"
 sc <- spark_connect(
   master = "local",
@@ -137,13 +137,13 @@ starts; `spark_connect(method = "databricks")` connects to an existing Spark
 session and cannot add the JVM package afterward. Before starting or restarting
 the cluster, either:
 
-- add the Maven library `com.microsoft.azure:synapseml_2.12:1.1.3` and set its
+- add the Maven library `com.microsoft.azure:synapseml_2.12:1.2.0` and set its
   repository (under **Advanced options**) to
   `https://mmlspark.blob.core.windows.net/maven`; or
 - add both settings to the cluster's Spark configuration:
 
 ```text
-spark.jars.packages com.microsoft.azure:synapseml_2.12:1.1.3
+spark.jars.packages com.microsoft.azure:synapseml_2.12:1.2.0
 spark.jars.repositories https://mmlspark.blob.core.windows.net/maven
 ```
 

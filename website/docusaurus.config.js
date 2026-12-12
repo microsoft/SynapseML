@@ -1,6 +1,6 @@
 const path = require('path');
 const preprocessLegacyMarkdown = require('./legacyMarkdownPreprocessor');
-let version = "1.1.3";
+let version = "1.2.0";
 
 module.exports = async function createConfigAsync() {
     return {
@@ -16,7 +16,7 @@ module.exports = async function createConfigAsync() {
     projectName: 'SynapseML',
     trailingSlash: true,
     customFields: {
-        version: "1.1.3",
+        version: "1.2.0",
     },
     themeConfig: {
         prism: {
@@ -88,7 +88,7 @@ module.exports = async function createConfigAsync() {
                         },
                         {
                             label: 'Scala API Reference',
-                            to: 'https://mmlspark.blob.core.windows.net/docs/1.1.3/scala/index.html',
+                            to: 'https://mmlspark.blob.core.windows.net/docs/1.2.0/scala/index.html',
                         },
                     ],
                 },

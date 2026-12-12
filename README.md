@@ -14,10 +14,10 @@ coordinate.
 | Topics  | Links                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | :------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Build   | [![Build Status](https://msdata.visualstudio.com/A365/_apis/build/status/microsoft.SynapseML?branchName=master)](https://msdata.visualstudio.com/A365/_build/latest?definitionId=17563&branchName=master) [![codecov](https://codecov.io/gh/Microsoft/SynapseML/branch/master/graph/badge.svg)](https://codecov.io/gh/Microsoft/SynapseML) [![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)                     |
-| Version | [![Version](https://img.shields.io/badge/version-1.1.3-blue)](https://github.com/Microsoft/SynapseML/releases) [![Release Notes](https://img.shields.io/badge/release-notes-blue)](https://github.com/Microsoft/SynapseML/releases) [![Snapshot Version](https://mmlspark.blob.core.windows.net/icons/badges/master_version3.svg)](#sbt)                                                                                                                                       |
-| Docs    | [![Website](https://img.shields.io/badge/SynapseML-Website-blue)](https://aka.ms/spark) [![Scala Docs](https://img.shields.io/static/v1?label=api%20docs&message=scala&color=blue&logo=scala)](https://mmlspark.blob.core.windows.net/docs/1.1.3/scala/index.html#package) [![PySpark Docs](https://img.shields.io/static/v1?label=api%20docs&message=python&color=blue&logo=python)](https://mmlspark.blob.core.windows.net/docs/1.1.3/pyspark/index.html) [![Academic Paper](https://img.shields.io/badge/academic-paper-7fdcf7)](https://arxiv.org/abs/1810.08744) |
+| Version | [![Version](https://img.shields.io/badge/version-1.2.0-blue)](https://github.com/Microsoft/SynapseML/releases) [![Release Notes](https://img.shields.io/badge/release-notes-blue)](https://github.com/Microsoft/SynapseML/releases) [![Snapshot Version](https://mmlspark.blob.core.windows.net/icons/badges/master_version3.svg)](#sbt)                                                                                                                                       |
+| Docs    | [![Website](https://img.shields.io/badge/SynapseML-Website-blue)](https://aka.ms/spark) [![Scala Docs](https://img.shields.io/static/v1?label=api%20docs&message=scala&color=blue&logo=scala)](https://mmlspark.blob.core.windows.net/docs/1.2.0/scala/index.html#package) [![PySpark Docs](https://img.shields.io/static/v1?label=api%20docs&message=python&color=blue&logo=python)](https://mmlspark.blob.core.windows.net/docs/1.2.0/pyspark/index.html) [![Academic Paper](https://img.shields.io/badge/academic-paper-7fdcf7)](https://arxiv.org/abs/1810.08744) |
 | Support | [![Gitter](https://badges.gitter.im/Microsoft/MMLSpark.svg)](https://gitter.im/Microsoft/MMLSpark?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge) [![Mail](https://img.shields.io/badge/mail-synapseml--support-brightgreen)](mailto:synapseml-support@microsoft.com)                                                                                                                                                                                                  |
-| Binder  | [![Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/microsoft/SynapseML/v1.1.3?labpath=notebooks%2Ffeatures)                                                                                                                                                                                                                                                                                                                                           |
+| Binder  | [![Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/microsoft/SynapseML/v1.2.0?labpath=notebooks%2Ffeatures)                                                                                                                                                                                                                                                                                                                                           |
 | Usage | [![Downloads](https://static.pepy.tech/badge/synapseml)](https://pepy.tech/project/synapseml) |
 <!-- markdownlint-disable MD033 -->
 <details open>
@@ -84,9 +84,9 @@ their corresponding branches.
 
 | Code line | Spark runtime | Scala | Python baseline | Release tag | Python package | Maven coordinate |
 | --- | --- | --- | --- | --- | --- | --- |
-| [`master`](https://github.com/microsoft/SynapseML/tree/master) | Spark 3.5.x | 2.12 | Python 3.11 | [`v1.1.3`](https://github.com/microsoft/SynapseML/tree/v1.1.3) | `synapseml==1.1.3` | `com.microsoft.azure:synapseml_2.12:1.1.3` |
+| [`master`](https://github.com/microsoft/SynapseML/tree/master) | Spark 3.5.x | 2.12 | Python 3.11 | [`v1.2.0`](https://github.com/microsoft/SynapseML/tree/v1.2.0) | `synapseml==1.2.0` | `com.microsoft.azure:synapseml_2.12:1.2.0` |
 | [`spark4.0`](https://github.com/microsoft/SynapseML/tree/spark4.0) | Spark 4.0.1+ (`<4.1`) | 2.13 | Python 3.12 | [`v1.1.3-spark4.0`](https://github.com/microsoft/SynapseML/tree/v1.1.3-spark4.0) | `synapseml==1.1.3` | `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0` |
-| [`spark4.1`](https://github.com/microsoft/SynapseML/tree/spark4.1) | Spark 4.1.x | 2.13 | Python 3.13 | [`v1.1.3-spark4.1`](https://github.com/microsoft/SynapseML/tree/v1.1.3-spark4.1) | `synapseml==1.1.3` | `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.1` |
+| [`spark4.1`](https://github.com/microsoft/SynapseML/tree/spark4.1) | Spark 4.1.x | 2.13 | Python 3.13 | [`v1.2.0-spark4.1`](https://github.com/microsoft/SynapseML/tree/v1.2.0-spark4.1) | `synapseml==1.2.0` | `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1` |
 
 New releases update the `master` and `spark4.1` builds by default. Maintainers
 may also release Spark 4.0; its examples retain the last published version
@@ -152,7 +152,7 @@ copy-ready override targets a Spark 4.1 / Scala 2.13 runtime:
 {
   "name": "synapseml",
   "conf": {
-      "spark.jars.packages": "com.microsoft.azure:synapseml_2.13:1.1.3-spark4.1",
+      "spark.jars.packages": "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1",
       "spark.jars.repositories": "https://mmlspark.blob.core.windows.net/maven",
       "spark.jars.excludes": "org.scala-lang:scala-reflect,org.apache.spark:spark-tags_2.13,org.scalactic:scalactic_2.13,org.scalatest:scalatest_2.13,com.fasterxml.jackson.core:jackson-databind",
       "spark.yarn.user.classpath.first": "true",
@@ -174,7 +174,7 @@ of your notebook:
 {
   "name": "synapseml",
   "conf": {
-      "spark.jars.packages": "com.microsoft.azure:synapseml_2.12:1.1.3",
+      "spark.jars.packages": "com.microsoft.azure:synapseml_2.12:1.2.0",
       "spark.jars.repositories": "https://mmlspark.blob.core.windows.net/maven",
       "spark.jars.excludes": "org.scala-lang:scala-reflect,org.apache.spark:spark-tags_2.12,org.scalactic:scalactic_2.12,org.scalatest:scalatest_2.12,com.fasterxml.jackson.core:jackson-databind",
       "spark.yarn.user.classpath.first": "true",
@@ -197,20 +197,20 @@ in your workspace.
 Use one of these exact Maven coordinates:
 
 - Spark 4.1 / Scala 2.13:
-  `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.1`
+  `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1`
 - Spark 4.0 / Scala 2.13:
   `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0`
 - Spark 3.5 / Scala 2.12:
-  `com.microsoft.azure:synapseml_2.12:1.1.3`
+  `com.microsoft.azure:synapseml_2.12:1.2.0`
 
 Add the resolver `https://mmlspark.blob.core.windows.net/maven`, attach the
 library to the target cluster, and restart it before importing `synapse.ml`.
 
 Import the example notebooks from the release tag matching your runtime:
 
-- [Spark 3.5 notebooks](https://github.com/microsoft/SynapseML/tree/v1.1.3/docs)
+- [Spark 3.5 notebooks](https://github.com/microsoft/SynapseML/tree/v1.2.0/docs)
 - [Spark 4.0 notebooks](https://github.com/microsoft/SynapseML/tree/v1.1.3-spark4.0/docs)
-- [Spark 4.1 notebooks](https://github.com/microsoft/SynapseML/tree/v1.1.3-spark4.1/docs)
+- [Spark 4.1 notebooks](https://github.com/microsoft/SynapseML/tree/v1.2.0-spark4.1/docs)
 
 New automated releases include runtime-matched Databricks archives linked in
 their release notes. You can also download individual `.ipynb` files from the
@@ -224,7 +224,7 @@ variant's JVM artifact.
 **Spark 4.1 / Python 3.13**
 
 ```bash
-python -m pip install "synapseml==1.1.3" "pyspark>=4.1,<4.2"
+python -m pip install "synapseml==1.2.0" "pyspark>=4.1,<4.2"
 ```
 
 **Spark 4.0 / Python 3.12**
@@ -236,18 +236,18 @@ python -m pip install "synapseml==1.1.3" "pyspark>=4.0.1,<4.1"
 **Spark 3.5 / Python 3.11**
 
 ```bash
-python -m pip install "synapseml==1.1.3" "pyspark>=3.5,<3.6"
+python -m pip install "synapseml==1.2.0" "pyspark>=3.5,<3.6"
 ```
 
 ```python
 from pyspark.sql import SparkSession
 
 # Spark 4.1. Select the coordinate matching the PySpark command used above.
-synapseml_coordinate = "com.microsoft.azure:synapseml_2.13:1.1.3-spark4.1"
+synapseml_coordinate = "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1"
 # Spark 4.0:
 # synapseml_coordinate = "com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0"
 # Spark 3.5:
-# synapseml_coordinate = "com.microsoft.azure:synapseml_2.12:1.1.3"
+# synapseml_coordinate = "com.microsoft.azure:synapseml_2.12:1.2.0"
 
 spark = (
     SparkSession.builder.appName("MyApp")
@@ -269,7 +269,7 @@ SynapseML can be conveniently installed on existing Spark clusters via the
 ```bash
 # Spark 4.1
 pyspark --repositories "https://mmlspark.blob.core.windows.net/maven" \
-  --packages "com.microsoft.azure:synapseml_2.13:1.1.3-spark4.1"
+  --packages "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1"
 ```
 
 ```bash
@@ -281,7 +281,7 @@ pyspark --repositories "https://mmlspark.blob.core.windows.net/maven" \
 ```bash
 # Spark 3.5
 pyspark --repositories "https://mmlspark.blob.core.windows.net/maven" \
-  --packages "com.microsoft.azure:synapseml_2.12:1.1.3"
+  --packages "com.microsoft.azure:synapseml_2.12:1.2.0"
 ```
 
 ### AWS EMR and pre-provisioned clusters
@@ -293,7 +293,7 @@ JAR manually:
 ```bash
 spark-submit \
   --repositories "https://mmlspark.blob.core.windows.net/maven" \
-  --packages "com.microsoft.azure:synapseml_2.12:1.1.3" \
+  --packages "com.microsoft.azure:synapseml_2.12:1.2.0" \
   job.py
 ```
 
@@ -330,7 +330,7 @@ Choose the dependency matching your Spark runtime.
 ```scala
 resolvers += "SynapseML" at "https://mmlspark.blob.core.windows.net/maven"
 libraryDependencies +=
-  "com.microsoft.azure" % "synapseml_2.13" % "1.1.3-spark4.1"
+  "com.microsoft.azure" % "synapseml_2.13" % "1.2.0-spark4.1"
 ```
 
 **Spark 4.0**
@@ -346,7 +346,7 @@ libraryDependencies +=
 ```scala
 resolvers += "SynapseML" at "https://mmlspark.blob.core.windows.net/maven"
 libraryDependencies +=
-  "com.microsoft.azure" % "synapseml_2.12" % "1.1.3"
+  "com.microsoft.azure" % "synapseml_2.12" % "1.2.0"
 ```
 
 ### Apache Livy and HDInsight
@@ -362,7 +362,7 @@ Excluding certain packages from the library may be necessary due to current issu
 {
     "name": "synapseml",
     "conf": {
-        "spark.jars.packages": "com.microsoft.azure:synapseml_2.12:1.1.3",
+        "spark.jars.packages": "com.microsoft.azure:synapseml_2.12:1.2.0",
         "spark.jars.repositories": "https://mmlspark.blob.core.windows.net/maven",
         "spark.jars.excludes": "org.scala-lang:scala-reflect,org.apache.spark:spark-tags_2.12,org.scalactic:scalactic_2.12,org.scalatest:scalatest_2.12,com.fasterxml.jackson.core:jackson-databind"
     }
