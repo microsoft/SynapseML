@@ -9,6 +9,10 @@ import org.apache.spark.ml.param.Param
 import org.apache.spark.ml.util.MLReadable
 import org.apache.spark.sql.DataFrame
 
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import scala.collection.JavaConverters._
+
 class UnicodeNormalizeSuite extends TestBase with TransformerFuzzing[UnicodeNormalize] {
   val inputCol = "words1"
   val outputCol = "norm1"
@@ -60,6 +64,61 @@ class UnicodeNormalizeSuite extends TestBase with TransformerFuzzing[UnicodeNorm
     java.text.Normalizer.Form.values().foreach { f =>
       assert(new UnicodeNormalize().setForm(f.name).getForm === f.name)
     }
+  }
+
+  test("form Param rejects an invalid form through direct set") {
+    val unicodeNormalize = new UnicodeNormalize()
+
+    assertThrows[IllegalArgumentException](unicodeNormalize.set(unicodeNormalize.form, "NOT_A_FORM"))
+  }
+
+  test("an invalid form cannot be put in a ParamPair") {
+    val unicodeNormalize = new UnicodeNormalize()
+
+    // The generated Python wrapper builds this pair at transform time through
+    // _make_java_param_pair -> java_param.w(value), so a bad Python-set form fails on the driver.
+    assertThrows[IllegalArgumentException](unicodeNormalize.form.w("NOT_A_FORM"))
+  }
+
+  test("load rejects saved metadata with an invalid form") {
+    // Not Files.createTempDirectory: the fuzzing tests can delete tmpDir; write.save creates the parents.
+    val path = tmpDir.resolve("unicode-normalize-invalid-form.model")
+    val unicodeNormalize = new UnicodeNormalize()
+      .setForm("NFC")
+      .setInputCol(inputCol)
+      .setOutputCol(outputCol)
+    unicodeNormalize.write.save(path.toString)
+
+    val metadataDirectory = path.resolve("metadata")
+    val metadataStream = Files.list(metadataDirectory)
+    val metadataFiles = try {
+      metadataStream.iterator().asScala
+        .filter(file => Files.isRegularFile(file) && file.getFileName.toString.startsWith("part-"))
+        .toList
+    } finally {
+      metadataStream.close()
+    }
+    assert(metadataFiles.nonEmpty, s"No metadata part files found under $metadataDirectory")
+
+    val validFormJson = "\"form\":\"NFC\""
+    val invalidFormJson = "\"form\":\"NOT_A_FORM\""
+    metadataFiles.foreach { metadataFile =>
+      val original = new String(Files.readAllBytes(metadataFile), StandardCharsets.UTF_8)
+      assert(original.contains(validFormJson), s"Expected $validFormJson in $metadataFile")
+      Files.write(metadataFile, original.replace(validFormJson, invalidFormJson).getBytes(StandardCharsets.UTF_8))
+      Files.deleteIfExists(metadataFile.resolveSibling(s".${metadataFile.getFileName}.crc"))
+    }
+
+    assertThrows[IllegalArgumentException](UnicodeNormalize.load(path.toString))
+  }
+
+  test("form Param accepts a valid form through direct set and transform") {
+    val unicodeNormalize = new UnicodeNormalize()
+      .setInputCol(inputCol)
+      .setOutputCol(outputCol)
+    unicodeNormalize.set(unicodeNormalize.form, "NFC")
+
+    assert(verifyResult(unicodeNormalize.transform(wordDF), expectedResultComposed))
   }
 
   def testObjects(): Seq[TestObject[UnicodeNormalize]] = List(new TestObject(
