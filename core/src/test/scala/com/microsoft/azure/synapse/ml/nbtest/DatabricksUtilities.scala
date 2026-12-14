@@ -256,6 +256,10 @@ object DatabricksUtilities {
   val ParallelizableNotebooks: Seq[File] = NotebookFiles.filterNot(_.isDirectory)
 
   val CPUNotebooks: Seq[File] = ParallelizableNotebooks
+    // Requires user-supplied CU resource/storage; covered by the loopback notebook test.
+    .filterNot(_.getName == "Quickstart - Azure Content Understanding in Spark.ipynb")
+    // Requires a Fabric runtime with managed Content Understanding.
+    .filterNot(_.getName == "Quickstart - Content Understanding in Fabric.ipynb")
     .filterNot(_.getAbsolutePath.contains("Fine-tune"))
     .filterNot(_.getAbsolutePath.contains("GPU"))
     .filterNot(_.getAbsolutePath.contains("Phi Model"))
@@ -267,6 +271,9 @@ object DatabricksUtilities {
     .filterNot(_.getAbsolutePath.contains("Snow Leopard Detection")) // TODO Remove this exclusion
     .filterNot(_.getAbsolutePath.contains("Flooding Risk")) // Azure Maps Spatial API retired 9/30/2025
     .filterNot(_.getAbsolutePath.contains("Geospatial Services")) // Azure Maps Spatial API retired 9/30/2025
+    // Opt-in model calls are qualified separately from automatic notebook jobs.
+    .filterNot(_.getName == "AIPrompt.ipynb")
+    .filterNot(_.getName == "Quickstart - Durable AI results.ipynb")
 
   // Exclude streaming server notebook from parallel CPU partitions — its server.stop()
   // cancels all SparkContext jobs on Spark 4.0, killing concurrent notebooks.

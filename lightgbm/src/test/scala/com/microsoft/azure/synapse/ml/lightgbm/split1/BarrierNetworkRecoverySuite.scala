@@ -3,11 +3,19 @@
 
 package com.microsoft.azure.synapse.ml.lightgbm.split1
 
-import com.microsoft.azure.synapse.ml.lightgbm.{LightGBMConstants, NetworkManager}
+import com.microsoft.azure.synapse.ml.lightgbm.{DriverUnreachableFailure, LightGBMConstants,
+  LightGBMMissingTasksException, NetworkManager}
+import org.apache.logging.log4j.{Level, LogManager}
+import org.apache.logging.log4j.core.{Filter, LogEvent, LoggerContext}
+import org.apache.logging.log4j.core.appender.AbstractAppender
+import org.apache.logging.log4j.core.config.Property
+import org.apache.logging.log4j.core.layout.PatternLayout
+import org.apache.spark.internal.Logging
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.{BufferedReader, BufferedWriter, IOException, InputStreamReader, OutputStreamWriter}
-import java.net.{InetSocketAddress, ServerSocket, Socket, SocketException, SocketTimeoutException}
+import java.net.{ConnectException, InetSocketAddress, ServerSocket, Socket, SocketException, SocketTimeoutException}
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /** Covers recovery of the driver topology exchange when Spark restarts a barrier stage.
   *
@@ -122,6 +130,29 @@ class BarrierNetworkRecoverySuite extends AnyFunSuite {
       }
     } finally {
       manager.waitForNetworkCommunicationsDone()
+    }
+  }
+
+  /** Collects the errors the driver network manager logs, each followed by its exception. */
+  private def withDriverErrors(action: (() => Seq[String]) => Unit): Unit = {
+    // Spark replaces log4j's default configuration the first time it logs, which would drop an appender added before.
+    new Logging { log.isErrorEnabled }
+    val logged = new ConcurrentLinkedQueue[String]()
+    val layout = PatternLayout.newBuilder().withPattern("%m%n%throwable").build()
+    val noFilter = Option.empty[Filter].orNull
+    val appender = new AbstractAppender("barrier-driver-errors", noFilter, layout, false, Array.empty[Property]) {
+      override def append(event: LogEvent): Unit = {
+        if (event.getLevel == Level.ERROR && event.getLoggerName == classOf[NetworkManager].getName) {
+          logged.add(layout.toSerializable(event))
+        }
+      }
+    }
+    val root = LogManager.getContext(false).asInstanceOf[LoggerContext].getRootLogger
+    appender.start()
+    root.addAppender(appender)
+    try action(() => logged.toArray.toSeq.map(_.toString)) finally {
+      root.removeAppender(appender)
+      appender.stop()
     }
   }
 
@@ -367,6 +398,61 @@ class BarrierNetworkRecoverySuite extends AnyFunSuite {
       current.foreach(task => assert(task.readTopology().split(",").toSet == expected))
     } finally {
       closeAll(manager, tasks)
+    }
+  }
+
+  test("An error that stops the barrier topology exchange is logged with its cause") {
+    withDriverErrors { driverErrors =>
+      val (manager, port) = newBarrierManager(numTasks = 2)
+      val socket = new Socket()
+      try {
+        socket.connect(new InetSocketAddress(host, port), socketTimeoutMillis)
+        socket.setSoTimeout(socketTimeoutMillis)
+        val writer = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream))
+        writer.write("not a worker message\n")
+        writer.flush()
+        // The driver closes this socket after rejecting the message, before the error leaves its network thread.
+        val reader = new BufferedReader(new InputStreamReader(socket.getInputStream))
+        try assert(reader.readLine() == null) catch {
+          case _: SocketException => ()
+        }
+
+        val failure = intercept[IllegalArgumentException](manager.waitForNetworkCommunicationsDone())
+        val errors = driverErrors()
+        assert(errors.size == 1, s"Expected one driver error, got $errors")
+        assert(errors.head.startsWith(s"${DriverUnreachableFailure.TopologyExchangeStoppedMessage} ($host:$port)"))
+        assert(errors.head.contains(failure.getMessage))
+        // A restarted barrier stage now gets "connection refused", and its task error points at the entry above.
+        intercept[ConnectException](new Socket(host, port).close())
+      } finally {
+        socket.close()
+        manager.closeConnections()
+      }
+    }
+  }
+
+  test("An expected end of the topology exchange is not logged as a stopped endpoint") {
+    def nonBarrierManager(acceptTimeoutMillis: Int): NetworkManager = {
+      val serverSocket = new ServerSocket(0)
+      serverSocket.setSoTimeout(acceptTimeoutMillis)
+      NetworkManager(2, serverSocket, host, serverSocket.getLocalPort, timeout, useBarrierExecutionMode = false)
+    }
+
+    withDriverErrors { driverErrors =>
+      // Training finished in barrier mode.
+      newBarrierManager(numTasks = 2)._1.waitForNetworkCommunicationsDone()
+
+      // Training failed without barrier mode, so the driver closed its endpoint while still waiting for tasks.
+      val stopped = nonBarrierManager(socketTimeoutMillis)
+      stopped.closeConnections()
+      intercept[SocketException](stopped.waitForNetworkCommunicationsDone())
+
+      // No task reported. The driver logs this as its own missing-tasks error.
+      intercept[LightGBMMissingTasksException](nonBarrierManager(100).waitForNetworkCommunicationsDone())
+
+      val errors = driverErrors()
+      assert(errors.size == 1, s"Expected only the missing-tasks error, got $errors")
+      assert(!errors.head.startsWith(DriverUnreachableFailure.TopologyExchangeStoppedMessage))
     }
   }
 }

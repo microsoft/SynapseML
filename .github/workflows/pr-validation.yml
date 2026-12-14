@@ -1,6 +1,7 @@
 name: PR Validation
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [ "master", "spark3.5", "spark4.0", "spark4.1" ]
     paths-ignore: [ "**.md", "docs/**", "website/**" ]
@@ -18,7 +19,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -34,10 +35,12 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       # Spark 4.0 requires Java 17; do not take master's JDK 11 when syncing.
       - name: Set up JDK 17
-        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
@@ -45,10 +48,16 @@ jobs:
 
       - name: Install sbt
         run: |
+          set -euo pipefail
           SBT_VERSION="$(sed -n 's/^sbt.version *= *//p' project/build.properties | tr -d ' ')"
           mkdir -p "$HOME/.local/bin"
-          curl -L -o "$HOME/.local/bin/sbt-launch.jar" \
+          curl --fail --show-error --location --retry 3 --retry-all-errors \
+            --output "$HOME/.local/bin/sbt-launch.jar" \
             "https://repo1.maven.org/maven2/org/scala-sbt/sbt-launch/${SBT_VERSION}/sbt-launch-${SBT_VERSION}.jar"
+          (
+            cd "$HOME/.local/bin"
+            sha256sum --check --strict "$GITHUB_WORKSPACE/project/sbt-launch.sha256"
+          )
           cat > "$HOME/.local/bin/sbt" <<EOF
           #!/usr/bin/env bash
           exec java -Dsbt.version="${SBT_VERSION}" -jar "$HOME/.local/bin/sbt-launch.jar" "\$@"
@@ -62,6 +71,18 @@ jobs:
         run: |
           set -o pipefail
           sbt scalastyle test:scalastyle 2>&1 | tee "$RUNNER_TEMP/scalastyle-output.log"
+
+      - name: Set up Python for release tooling
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Exercise release tooling without publication
+        env:
+          SYNAPSEML_TEST_RELEASE_SBT: "1"
+        run: |
+          python -m pip install pytest pyyaml hypothesis
+          python -m pytest scripts/release scripts/test_bump_version.py tools/ci/tests/test_pipeline_yaml.py -q
 
       - name: Annotate scalastyle violations
         if: failure()

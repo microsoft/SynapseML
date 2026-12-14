@@ -20,9 +20,9 @@ class VerifyRCodegen extends TestBase {
       jarName = None,
       topDir = tempDir.getAbsolutePath,
       targetDir = targetDir.getAbsolutePath,
-      version = "1.1.3",
-      pythonizedVersion = "1.1.3",
-      rVersion = "1.1.3",
+      version = "1.2.0",
+      pythonizedVersion = "1.2.0",
+      rVersion = "1.2.0",
       packageName = "com.microsoft.azure.synapse.ml.core"
     )
 

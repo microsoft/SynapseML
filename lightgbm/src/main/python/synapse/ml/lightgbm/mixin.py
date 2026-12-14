@@ -1,8 +1,9 @@
 # Copyright (C) Microsoft Corporation. All rights reserved.
 # Licensed under the MIT License. See LICENSE in project root for information.
 
+from pyspark import SparkContext
 from pyspark.ml.linalg import SparseVector, DenseVector
-from pyspark.ml.common import inherit_doc
+from pyspark.ml.common import _py2java, inherit_doc
 from synapse.ml.core.serialize.java_params_patch import *
 
 
@@ -30,23 +31,14 @@ class LightGBMModelMixin:
         """
         Get the local shap feature importances.
         """
-        if isinstance(vector, DenseVector):
-            dense_values = [float(v) for v in vector]
-            return list(self._java_obj.getDenseFeatureShaps(dense_values))
-        elif isinstance(vector, SparseVector):
-            sparse_indices = [int(i) for i in vector.indices]
-            sparse_values = [float(v) for v in vector.values]
-            return list(
-                self._java_obj.getSparseFeatureShaps(
-                    vector.size,
-                    sparse_indices,
-                    sparse_values,
-                ),
-            )
-        else:
+        if not isinstance(vector, (DenseVector, SparseVector)):
             raise TypeError(
                 "Vector argument to getFeatureShaps must be a pyspark.linalg sparse or dense vector type",
             )
+        # Py4J sends Python lists as java.util.ArrayList, which cannot match Scala array
+        # parameters, so pass the whole vector as a JVM ML vector instead.
+        java_vector = _py2java(SparkContext._active_spark_context, vector)
+        return list(self._java_obj.getFeatureShaps(java_vector))
 
     def getBoosterBestIteration(self):
         """Get the best iteration from the booster.
@@ -89,4 +81,6 @@ class LightGBMModelMixin:
         else:
             value = True
 
+        self._set(predictDisableShapeCheck=value)
         self._java_obj.setPredictDisableShapeCheck(value)
+        return self

@@ -23,6 +23,7 @@ class AdvancedRankingMetrics(predictionAndLabels: RDD[(Array[Any], Array[Any])],
 
   lazy val metrics                         = new RankingMetrics[Any](predictionAndLabels)
   lazy val map: Double                     = metrics.meanAveragePrecision
+  lazy val mapk: Double                    = metrics.meanAveragePrecisionAt(k)
   lazy val ndcg: Double                    = metrics.ndcgAt(k)
   lazy val precisionAtk: Double            = metrics.precisionAt(k)
   lazy val recallAtK: Double               = predictionAndLabels.map(r =>
@@ -75,7 +76,7 @@ class AdvancedRankingMetrics(predictionAndLabels: RDD[(Array[Any], Array[Any])],
 
   def matchMetric(metricName: String): Double = metricName match {
     case "map"          => map
-    case "mapk"         => map
+    case "mapk"         => mapk
     case "ndcgAt"       => ndcg
     case "precisionAtk" => precisionAtk
     case "recallAtK"    => recallAtK
@@ -87,6 +88,7 @@ class AdvancedRankingMetrics(predictionAndLabels: RDD[(Array[Any], Array[Any])],
 
   def getAllMetrics: Map[String, Double] = {
     Map("map" -> map,
+      "mapk" -> mapk,
       "ndcgAt" -> ndcg,
       "precisionAtk" -> precisionAtk,
       "recallAtK" -> recallAtK,
@@ -110,10 +112,10 @@ class RankingEvaluator(override val uid: String)
   def getNItems: Long = $(nItems)
 
   val metricName: Param[String] = {
-    val allowedParams = ParamValidators.inArray(Array("ndcgAt", "map", "mapk", "recallAtK", "diversityAtK",
-      "maxDiversity", "mrr", "fcp"))
+    val allowedParams = ParamValidators.inArray(Array("ndcgAt", "map", "mapk", "precisionAtk", "recallAtK",
+      "diversityAtK", "maxDiversity", "mrr", "fcp"))
     new Param(this, "metricName", "metric name in evaluation " +
-      "(ndcgAt|map|precisionAtk|recallAtK|diversityAtK|maxDiversity|mrr|fcp)",
+      "(ndcgAt|map|mapk|precisionAtk|recallAtK|diversityAtK|maxDiversity|mrr|fcp)",
       allowedParams)
   }
 

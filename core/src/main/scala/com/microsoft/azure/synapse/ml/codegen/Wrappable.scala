@@ -17,7 +17,6 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.WeakHashMap
 
-
 trait BaseWrappable extends Params {
 
   protected val thisStage: Params = this
@@ -29,17 +28,14 @@ trait BaseWrappable extends Params {
 
   protected lazy val classNameHelper: String = thisStage.getClass.getName.split(".".toCharArray).last
 
-
   protected def companionModelClassName: String = {
     val symbol = scala.reflect.runtime.currentMirror.classSymbol(thisStage.getClass)
-
     val superClassSymbol = symbol.baseClasses
       .find(s => Set("Estimator", "ProbabilisticClassifier", "Predictor", "BaseRegressor", "Ranker")
         .contains(s.name.toString))
       .getOrElse(throw new NoSuchElementException("Matching superclass was not found: " + symbol.baseClasses))
 
     val typeArgs = symbol.toType.baseType(superClassSymbol).typeArgs
-
     val modelTypeArg = superClassSymbol.name.toString match {
       case "Estimator" => typeArgs.head
       case _ => typeArgs.last
@@ -52,13 +48,9 @@ trait BaseWrappable extends Params {
   def getParamInfo(p: Param[_]): ParamInfo[_] = {
     DefaultParamInfo.defaultGetParamInfo(thisStage, p)
   }
-
 }
 
 private[codegen] object PythonStubCodegen {
-  val PythonMethodPattern =
-    """^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)\(([^)]*)\)(?:\s*->\s*([^:]+))?:\s*$""".r
-
   private val TypeInfoByStage = new WeakHashMap[Params, Map[String, PythonTypeInfo]]()
 
   def pythonTypeInfo(stage: Params, param: Param[_]): PythonTypeInfo = synchronized {
@@ -76,14 +68,14 @@ private[codegen] object PythonStubCodegen {
 trait PythonWrappable extends BaseWrappable {
 
   import GenerationUtils._
-  import PythonStubCodegen.PythonMethodPattern
+  import PythonMethodExtractor.{Method, MethodPattern, pythonIdentifier}
 
   private def getPythonTypeInfo(p: Param[_]): PythonTypeInfo =
     PythonStubCodegen.pythonTypeInfo(thisStage, p)
 
-  def pyAdditionalMethods: String = {
-    ""
-  }
+  protected def pyParamInputType(p: Param[_]): Option[String] = None
+
+  def pyAdditionalMethods: String = ""
 
   protected lazy val pyInternalWrapper = false
 
@@ -129,7 +121,7 @@ trait PythonWrappable extends BaseWrappable {
   // TODO add default values
   protected lazy val pyClassDoc: String = {
     val argLines = thisStage.params.map { p =>
-      s"""${p.name} (${getPythonTypeInfo(p).pyType}): ${p.doc}"""
+      s"""${p.name} (${pyParamInputType(p).getOrElse(getPythonTypeInfo(p).pyType)}): ${p.doc}"""
     }.mkString("\n")
     s"""|"\""
         |Args:
@@ -160,16 +152,15 @@ trait PythonWrappable extends BaseWrappable {
     thisStage.getClass.getMethods.exists(method =>
       method.getName == name && method.getParameterCount == parameterCount)
   private def validateServiceParamAliases(): Unit = {
-    val paramNames = thisStage.params.map(_.name).toSet
-    val additionalMethods = pyAdditionalMethods
+    val paramNames = thisStage.params.map(p => pythonIdentifier(p.name)).toSet
+    val additionalMethods = PythonMethodExtractor.extract(pyAdditionalMethods).map(m => pythonIdentifier(m.name)).toSet
     thisStage.params.collect { case p: ServiceParam[_] => p }.foreach { p =>
       val capName = p.name.capitalize
       val alias = s"${p.name}Col"
-      require(!paramNames.contains(alias),
+      require(!paramNames.contains(pythonIdentifier(alias)),
         s"Service parameter ${p.name} cannot use Python alias $alias because that Param already exists")
       Seq(s"get${capName}Col", s"set${capName}Col").foreach { methodName =>
-        val methodPattern = s"(?m)^\\s*def\\s+$methodName\\s*\\(".r
-        require(methodPattern.findFirstIn(additionalMethods).isEmpty,
+        require(!additionalMethods(pythonIdentifier(methodName)),
           s"Generated Python method $methodName conflicts with a hand-written method")
       }
     }
@@ -325,6 +316,8 @@ trait PythonWrappable extends BaseWrappable {
         s"""|
             |def get$capName(self):
             |${indent(docString, 1)}
+            |    if self.${sp.name} in self._paramMap:
+            |        return self._paramMap[self.${sp.name}]
             |    return self._service_param_scalar_to_python("${sp.name}", $scalarGetter)
             |
             |def get${capName}Col(self):
@@ -348,7 +341,7 @@ trait PythonWrappable extends BaseWrappable {
   }
 
   private def pyStubParamArgs(p: Param[_]): Seq[String] = {
-    val pyiType = getPythonTypeInfo(p).pyiType
+    val pyiType = pyParamInputType(p).getOrElse(getPythonTypeInfo(p).pyiType)
     (p, safeGetDefault(p)) match {
       case (_: ServiceParam[_], _) =>
         Seq(
@@ -397,7 +390,7 @@ trait PythonWrappable extends BaseWrappable {
 
   private def pyStubParamSetter(p: Param[_]): String = {
     val capName = p.name.capitalize
-    val pyiType = getPythonTypeInfo(p).pyiType
+    val pyiType = pyParamInputType(p).getOrElse(getPythonTypeInfo(p).pyiType)
     p match {
       case _: ServiceParam[_] =>
         s"""|def set$capName(self: _T, value: $pyiType) -> _T: ...
@@ -425,14 +418,14 @@ trait PythonWrappable extends BaseWrappable {
     val trimmed = argument.trim
     if (trimmed == "self" && fluent) {
       "self: _T"
-    } else if (trimmed == "self" || trimmed == "cls") {
+    } else if (Set("self", "cls", "*", "/").contains(trimmed)) {
       trimmed
     } else {
-      val hasDefault = trimmed.contains("=")
-      val argumentParts = trimmed.split("=", 2).map(_.trim)
+      val argumentParts = PythonMethodExtractor.splitArgumentDefault(trimmed)
+      val hasDefault = argumentParts.length > 1
       val withoutDefault = argumentParts.head
       val typedArgument = if (withoutDefault.contains(":")) {
-        withoutDefault
+        withoutDefault.split(":", 2).map(_.trim).mkString(": ")
       } else {
         val argumentType = inferredType.getOrElse("Any")
         val optionalType =
@@ -470,24 +463,34 @@ trait PythonWrappable extends BaseWrappable {
     }
   }
 
-  private def pyStubAdditionalMethods: String = {
-    pyAdditionalMethods.split("\n").flatMap {
-      case PythonMethodPattern(methodName, args, returnType) if !methodName.startsWith("_") =>
+  private def pyStubAdditionalMethod(method: Method): Option[String] = method match {
+    case Method(_, MethodPattern(methodName, args, returnType), decorators, _) if !methodName.startsWith("_") =>
+      PythonMethodExtractor.splitArguments(args).map { methodArgs =>
         val fluent = isFluentStubMethod(methodName)
-        val methodArgs = args.split(",").filter(_.trim.nonEmpty)
-        val valueArgCount = methodArgs.count(arg => !Set("self", "cls").contains(arg.trim))
+        val valueArgCount = methodArgs.count(arg => !Set("self", "cls", "*", "/").contains(arg.trim))
         val inferredTypes = pyStubAdditionalArgumentTypes(methodName, valueArgCount).iterator
         val typedArgs = methodArgs.map { argument =>
           val inferredType =
-            if (Set("self", "cls").contains(argument.trim)) None
+            if (Set("self", "cls", "*", "/").contains(argument.trim)) None
             else Some(inferredTypes.next())
           pyStubAdditionalArgument(argument, fluent, inferredType)
         }.mkString(", ")
         val typedReturn = pyStubAdditionalReturnType(methodName, returnType, fluent)
-        Some(s"def $methodName($typedArgs) -> $typedReturn: ...")
-      case _ =>
-        None
-    }.distinct.mkString("\n")
+        (decorators :+ s"def $methodName($typedArgs) -> $typedReturn: ...").mkString("\n")
+      }
+    case _ =>
+      None
+  }
+
+  private def pyStubAdditionalMethods: String = {
+    val declarations = PythonMethodExtractor.effectiveMethods(pyAdditionalMethods).map { method =>
+      PythonMethodExtractor.pythonIdentifier(method.name) -> pyStubAdditionalMethod(method)
+    }
+    val alternatives = declarations.groupBy(_._1)
+    declarations.map(_._1).distinct.flatMap { name =>
+      val rendered = alternatives(name).map(_._2)
+      if (rendered.map(_.map(PythonMethodExtractor.declarationTokens)).distinct.size == 1) rendered.head else None
+    }.mkString("\n")
   }
 
   private def pyStubExtraEstimatorMethods: String = {
@@ -616,7 +619,7 @@ trait PythonWrappable extends BaseWrappable {
     val paramGetters = thisStage.params.map(pyStubParamGetter).mkString("\n")
     s"""|$copyrightLines
         |
-        |from typing import Any, Dict, List, Optional, TypeVar
+        |from typing import Any, Dict, List, Optional, TypeVar, Union
         |
         |from pyspark.ml.evaluation import JavaEvaluator
         |from pyspark.ml.param import Param, ParamMap

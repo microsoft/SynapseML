@@ -47,8 +47,12 @@ trait HasFabricNotebookTestConnection extends HasFabricOperationsConnection {
 
   protected final def ensureFabricPreflight(): Unit = getFabricSetup(preflight)
 
+  // A cleanup preview must not change the workspace, so only suites that run jobs set the runtime.
+  protected def alignWorkspaceRuntime(): Unit = FabricTestConstants.alignWorkspaceRuntime(integrationWorkspaceId)
+
   private lazy val storeSetup = captureFabricSetup {
     ensureFabricPreflight()
+    alignWorkspaceRuntime()
     createTrackedStore()
   }
 

@@ -22,6 +22,7 @@ import org.apache.spark.sql.types._
 import scala.collection.immutable.HashSet
 import scala.language.existentials
 import scala.math.min
+import scala.util.control.NonFatal
 import scala.util.matching.Regex
 
 // scalastyle:off file.size.limit
@@ -175,16 +176,49 @@ trait LightGBMBase[TrainedModel <: Model[TrainedModel] with LightGBMModelParams]
      * barrier execution, which is unfortunate as repartition is more expensive than coalesce.
      */
     if (getUseBarrierExecutionMode) {
-      val numPartitions = df.rdd.getNumPartitions
+      val numPartitions = inputPartitionCount(df)
       if (numPartitions > numTasks) {
         df.repartition(numTasks)
       } else {
         df
       }
     } else {
+      fitNonBarrierPartitions(df, numTasks)
+    }
+  }
+
+  /** Reads the partition count of the planned input. This only inspects the physical plan on the driver
+    * (Spark has no Dataset-level equivalent); it does not process data through the RDD API. Under adaptive
+    * execution it can run pending upstream shuffle stages early.
+    */
+  protected def inputPartitionCount(dataset: Dataset[_]): Int = dataset.rdd.getNumPartitions
+
+  /** Gives non-barrier training exactly numTasks partitions.
+    *
+    * Without barrier execution the driver waits for exactly numTasks workers, so fewer partitions leave
+    * it waiting for tasks that never start. coalesce can only merge partitions, so an explicit numTasks
+    * above the input partition count needs a shuffle. An automatic numTasks is already capped at the input
+    * partition count. The count is only read for an explicit numTasks because reading it can run the
+    * input's adaptive shuffle stages early.
+    */
+  private def fitNonBarrierPartitions(df: DataFrame, numTasks: Int): DataFrame = {
+    if (getNumTasks > 0) {
+      val numPartitions = inputPartitionCount(df)
+      if (numPartitions < numTasks) {
+        log.warn(s"Repartitioning $numPartitions input partitions to numTasks=$numTasks, because training " +
+          "without barrier execution mode waits for exactly numTasks workers. This adds a shuffle; give the " +
+          "input at least numTasks partitions to avoid it")
+        expandPartitions(df, numTasks)
+      } else {
+        df.coalesce(numTasks)
+      }
+    } else {
       df.coalesce(numTasks)
     }
   }
+
+  /** Splits the training data into numTasks partitions when the input has fewer. */
+  protected def expandPartitions(df: DataFrame, numTasks: Int): DataFrame = df.repartition(numTasks)
 
   protected def getTrainingCols: Array[(String, Seq[DataType])] = {
     val colsToCheck: Array[(Option[String], Seq[DataType])] = Array(
@@ -492,19 +526,34 @@ trait LightGBMBase[TrainedModel <: Model[TrainedModel] with LightGBMModelParams]
 
   protected def getDatasetCreationParams(categoricalIndexes: Array[Int], numThreads: Int): String = {
     val effectiveDeviceType = getEffectiveDeviceType
+    val maxBins = getMaxBinByFeature
     new ParamsStringBuilder(prefix = "", delimiter = "=")
       .appendParamValueIfNotThere("is_pre_partition", Option("True"))
       .appendParamValueIfNotThere("device_type",
         if (effectiveDeviceType == LightGBMConstants.CPUDeviceType) None else Option(effectiveDeviceType))
       .appendParamValueIfNotThere("max_bin", Option(getMaxBin))
+      .appendParamListIfNotThere("max_bin_by_feature", maxBins)
       .appendParamValueIfNotThere("bin_construct_sample_cnt", Option(getBinSampleCount))
+      .appendParamValueIfNotThere("min_data_in_bin", if (isSet(minDataPerBin)) get(minDataPerBin) else None)
       .appendParamValueIfNotThere("min_data_in_leaf", Option(getMinDataInLeaf))
+      .appendParamValueIfNotThere("is_enable_sparse", if (isSet(isEnableSparse)) get(isEnableSparse) else None)
+      .appendParamValueIfNotThere("use_missing", if (isSet(useMissing)) get(useMissing) else None)
+      .appendParamValueIfNotThere("zero_as_missing", if (isSet(zeroAsMissing)) get(zeroAsMissing) else None)
       .appendParamValueIfNotThere("num_threads", Option(numThreads))
       .appendParamListIfNotThere("categorical_feature", categoricalIndexes)
       .appendParamValueIfNotThere("data_random_seed", get(dataRandomSeed).orElse(get(seed)))
       .result()
+  }
 
-    // TODO do we need to add any of the new Dataset parameters here? (e.g. is_enable_sparse)
+  private def validateMaxBinByFeature(numCols: Int): Unit = {
+    val maxBins = getMaxBinByFeature
+    if (maxBins.nonEmpty && maxBins.length != numCols) {
+      throw new IllegalArgumentException(
+        s"maxBinByFeature must contain one value per feature: expected $numCols but found ${maxBins.length}.")
+    }
+    if (maxBins.exists(_ <= 1)) {
+      throw new IllegalArgumentException("Every maxBinByFeature value must be greater than 1.")
+    }
   }
 
   /**
@@ -534,6 +583,7 @@ trait LightGBMBase[TrainedModel <: Model[TrainedModel] with LightGBMModelParams]
     val preprocessedDF = preprocessData(trainingData)
 
     val (numCols, numInitScoreClasses) = calculateColumnStatistics(preprocessedDF, measures)
+    validateMaxBinByFeature(numCols)
 
     val featuresSchema = dataset.schema(getFeaturesCol)
     // Validate before any native LightGBM call that consumes feature names (e.g. reference
@@ -621,7 +671,7 @@ trait LightGBMBase[TrainedModel <: Model[TrainedModel] with LightGBMModelParams]
     if (configNumTasks > 0) configNumTasks
     else {
       val numExecutorTasks = ClusterUtil.getNumExecutorTasks(dataset.sparkSession, numTasksPerExecutor, log)
-      min(numExecutorTasks, dataset.rdd.getNumPartitions)
+      min(numExecutorTasks, inputPartitionCount(dataset))
     }
   }
 
@@ -758,7 +808,17 @@ trait LightGBMBase[TrainedModel <: Model[TrainedModel] with LightGBMModelParams]
 
     // Execute the Tasks on workers
     val lightGBMBooster = try {
-      val booster = executePartitionTasks(ctx, dataframe, measures)
+      val booster = try {
+        executePartitionTasks(ctx, dataframe, measures)
+      } catch {
+        case NonFatal(jobFailure) =>
+          // Tasks that lose the driver report a misleading connection error, so prefer the driver's
+          // own explanation when it stopped waiting for tasks that never started.
+          throw networkManager.missingTasksFailure(LightGBMMissingTasksException.MaxDriverWait).map { missingTasks =>
+            missingTasks.addSuppressed(jobFailure)
+            missingTasks
+          }.getOrElse(jobFailure)
+      }
 
       // Wait for network to complete (should be done by now)
       networkManager.waitForNetworkCommunicationsDone()

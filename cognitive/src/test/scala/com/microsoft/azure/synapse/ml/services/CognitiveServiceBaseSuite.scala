@@ -321,6 +321,26 @@ class CognitiveServiceBaseSuite extends TestBase {
     assert(!headers.contains("Ocp-Apim-Subscription-Key"))
   }
 
+  test("a key that is only a default is a fallback behind every other credential") {
+    def input: CognitiveInputHarness = new CognitiveInputHarness().setDefaultSubscriptionKey("default-key")
+    def credential(headers: Map[String, String]): (Option[String], Option[String]) =
+      headers.get("Ocp-Apim-Subscription-Key") -> headers.get("Authorization")
+    val fallback = Some("default-key") -> None
+    assert(credential(input.headers(Row.empty)) == fallback)
+    Seq(input.setAADToken("stage-token") -> "Bearer stage-token",
+      input.setCustomAuthHeader("Custom stage-auth") -> "Custom stage-auth",
+      input.setCustomHeaders(Map("Authorization" -> "Bearer embedded")) -> "Bearer embedded").foreach {
+      case (stage, auth) => assert(credential(stage.headers(Row.empty)) == (None -> Some(auth)))
+    }
+    val rows = Seq(("column-token", "Custom column-auth"), (" ", "")).toDF("token", "auth").collect()
+    Seq(input.setAADTokenCol("token") -> "Bearer column-token",
+      input.setCustomAuthHeaderCol("auth") -> "Custom column-auth").foreach { case (stage, auth) =>
+      assert(rows.map(row => credential(stage.headers(row))).toSeq == Seq(None -> Some(auth), fallback))
+    }
+    val explicit = input.setSubscriptionKey("explicit-key").setAADToken("stage-token").headers(Row.empty)
+    assert(credential(explicit) == (Some("explicit-key") -> None))
+  }
+
   test("batched maps skip null and sanitized-empty maps without merging later maps") {
     val input = new CognitiveInputHarness()
     input.setVectorParam(input.customHeaders, "custom")

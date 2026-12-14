@@ -87,8 +87,7 @@ class DataFactory:
 
         while len(tups) < required_edge_cnt or (
             full_node_coverage
-            and (len(seen_users) < len(users))
-            or (len(seen_resources) < len(resources))
+            and (len(seen_users) < len(users) or len(seen_resources) < len(resources))
         ):
             if cart is not None:
                 assert len(cart) > 0, cart

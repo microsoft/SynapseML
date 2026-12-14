@@ -15,9 +15,9 @@ docker build . --build-arg SYNAPSEML_VERSION=<YOUR-VERSION-HERE> --build-arg PYT
 
 eg.
 
-For building image with SynapseML version 1.1.3, run:
+For building image with SynapseML version 1.2.0, run:
 ```
-docker build . --build-arg SYNAPSEML_VERSION=1.1.3 --build-arg PYTHON_VERSION=$(bash tools/ci/get_python_version.sh) -f tools/docker/demo/Dockerfile -t synapseml:1.1.3
+docker build . --build-arg SYNAPSEML_VERSION=1.2.0 --build-arg PYTHON_VERSION=$(bash tools/ci/get_python_version.sh) -f tools/docker/demo/Dockerfile -t synapseml:1.2.0
 ```
 
 # Run the image

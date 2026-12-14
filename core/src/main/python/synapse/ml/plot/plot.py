@@ -16,16 +16,50 @@ import itertools
 
 
 def confusionMatrix(df, y_col, y_hat_col, labels):
+    """Plot a confusion matrix whose rows and columns follow ``labels``.
+
+    If every value in both columns appears in ``labels``, values are matched by
+    value. Otherwise, numeric columns are treated as 0-based indices into
+    ``labels``, as produced by ``StringIndexer``. Classes missing from the data
+    keep a zero row and column. Other inputs fall back to the classes found in
+    the data.
+    """
     from sklearn.metrics import confusion_matrix
     import matplotlib.pyplot as plt
+    from pandas.api.types import is_numeric_dtype
 
     if isinstance(df, pyspark.sql.dataframe.DataFrame):
         df = df.select([y_col, y_hat_col]).toPandas()
 
     y, y_hat = df[y_col], df[y_hat_col]
     accuracy = np.mean([1.0 if pred == true else 0.0 for (pred, true) in zip(y_hat, y)])
-    cm = confusion_matrix(y, y_hat)
-    cmn = cm.astype("float") / cm.sum(axis=1)[:, np.newaxis]
+    observed = set(y).union(y_hat)
+    class_indices = list(range(len(labels)))
+    if observed.issubset(set(labels)):
+        # Labels are the class values themselves: match them by value, in order.
+        # Positions keep mixed-type labels away from scikit-learn's label checks.
+        positions = {label: i for i, label in enumerate(labels)}
+        cm = confusion_matrix(
+            [positions[value] for value in y],
+            [positions[value] for value in y_hat],
+            labels=class_indices,
+        )
+    elif (
+        is_numeric_dtype(y)
+        and is_numeric_dtype(y_hat)
+        and observed.issubset(class_indices)
+    ):
+        # Indexed label columns: keep a row and column for every label.
+        cm = confusion_matrix(y, y_hat, labels=class_indices)
+    else:
+        cm = confusion_matrix(y, y_hat)
+    row_sums = cm.sum(axis=1)[:, np.newaxis]
+    cmn = np.divide(
+        cm,
+        row_sums,
+        out=np.zeros_like(cm, dtype=float),
+        where=row_sums != 0,
+    )
     plt.text(
         -0.3,
         -0.55,

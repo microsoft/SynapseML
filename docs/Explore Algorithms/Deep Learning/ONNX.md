@@ -44,9 +44,9 @@ Choose the complete module coordinate matching the Spark runtime:
 
 | Spark runtime | Scala | SynapseML deep-learning coordinate |
 | --- | --- | --- |
-| Spark 3.5.x | 2.12 | `com.microsoft.azure:synapseml-deep-learning_2.12:1.1.3` |
+| Spark 3.5.x | 2.12 | `com.microsoft.azure:synapseml-deep-learning_2.12:1.2.0` |
 | Spark 4.0.1+ (`<4.1`) | 2.13 | `com.microsoft.azure:synapseml-deep-learning_2.13:1.1.3-spark4.0` |
-| Spark 4.1.x | 2.13 | `com.microsoft.azure:synapseml-deep-learning_2.13:1.1.3-spark4.1` |
+| Spark 4.1.x | 2.13 | `com.microsoft.azure:synapseml-deep-learning_2.13:1.2.0-spark4.1` |
 
 Resolve these modules from
 `https://mmlspark.blob.core.windows.net/maven`. The complete examples below use
@@ -63,7 +63,7 @@ module artifacts.
   resolvers += "SynapseML" at "https://mmlspark.blob.core.windows.net/maven"
 
   libraryDependencies ++= Seq(
-    ("com.microsoft.azure" % "synapseml-deep-learning_2.13" % "1.1.3-spark4.1")
+    ("com.microsoft.azure" % "synapseml-deep-learning_2.13" % "1.2.0-spark4.1")
       .exclude("com.microsoft.onnxruntime", "onnxruntime"),
     "com.microsoft.onnxruntime" % "onnxruntime_gpu" % "1.17.3"
   )
@@ -87,7 +87,7 @@ module artifacts.
   <dependency>
     <groupId>com.microsoft.azure</groupId>
     <artifactId>synapseml-deep-learning_2.13</artifactId>
-    <version>1.1.3-spark4.1</version>
+    <version>1.2.0-spark4.1</version>
     <exclusions>
       <exclusion>
         <groupId>com.microsoft.onnxruntime</groupId>
@@ -109,7 +109,7 @@ module artifacts.
   ```bash
   spark-submit \
     --repositories "https://mmlspark.blob.core.windows.net/maven" \
-    --packages "com.microsoft.azure:synapseml-deep-learning_2.13:1.1.3-spark4.1,com.microsoft.onnxruntime:onnxruntime_gpu:1.17.3" \
+    --packages "com.microsoft.azure:synapseml-deep-learning_2.13:1.2.0-spark4.1,com.microsoft.onnxruntime:onnxruntime_gpu:1.17.3" \
     --exclude-packages com.microsoft.onnxruntime:onnxruntime \
     your_script.py
   ```
@@ -119,7 +119,7 @@ module artifacts.
 
   ```
   spark.jars.repositories=https://mmlspark.blob.core.windows.net/maven
-  spark.jars.packages=com.microsoft.azure:synapseml-deep-learning_2.13:1.1.3-spark4.1,com.microsoft.onnxruntime:onnxruntime_gpu:1.17.3
+  spark.jars.packages=com.microsoft.azure:synapseml-deep-learning_2.13:1.2.0-spark4.1,com.microsoft.onnxruntime:onnxruntime_gpu:1.17.3
   spark.jars.excludes=com.microsoft.onnxruntime:onnxruntime
   ```
 
@@ -131,7 +131,7 @@ module artifacts.
   [
     {
       "maven": {
-        "coordinates": "com.microsoft.azure:synapseml-deep-learning_2.13:1.1.3-spark4.1",
+        "coordinates": "com.microsoft.azure:synapseml-deep-learning_2.13:1.2.0-spark4.1",
         "repo": "https://mmlspark.blob.core.windows.net/maven",
         "exclusions": ["com.microsoft.onnxruntime:onnxruntime"]
       }

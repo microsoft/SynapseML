@@ -3,7 +3,7 @@
 
 package com.microsoft.azure.synapse.ml.lightgbm
 
-import com.microsoft.azure.synapse.ml.lightgbm.params.LightGBMModelParams
+import com.microsoft.azure.synapse.ml.lightgbm.params.{LightGBMModelParams, LightGBMPredictionParams}
 import org.apache.spark.internal.Logging
 import org.apache.spark.ml.linalg.{Vector, Vectors}
 import org.apache.spark.sql.SparkSession
@@ -11,6 +11,12 @@ import org.apache.spark.sql.SparkSession
 /** Contains common LightGBM model methods across all LightGBM learner types.
   */
 trait LightGBMModelMethods extends LightGBMModelParams with Logging {
+  // A pattern match rather than a self-type keeps external implementations source compatible.
+  private def predictShapeCheckDisabled: Boolean = this match {
+    case p: LightGBMPredictionParams => p.getPredictDisableShapeCheck
+    case _ => false
+  }
+
   /**
     * Public method to get the global feature importance values.
     * @param importanceType split or gini
@@ -22,31 +28,34 @@ trait LightGBMModelMethods extends LightGBMModelParams with Logging {
 
   /**
     * Public method to get the vector local SHAP feature importance values for an instance.
+    * The features must have the size of the training data unless predictDisableShapeCheck is true.
     * @param features The local instance or row to compute the SHAP values for.
     * @return The local feature importance values.
     */
   def getFeatureShaps(features: Vector): Array[Double] = {
-    getLightGBMBooster.featuresShap(features)
+    getLightGBMBooster.featuresShap(features, predictShapeCheckDisabled)
   }
 
   /**
     * Public method for pyspark API to get the dense local SHAP feature importance values for an instance.
+    * The features must have the size of the training data unless predictDisableShapeCheck is true.
     * @param features The local instance or row to compute the SHAP values for.
     * @return The local feature importance values.
     */
   def getDenseFeatureShaps(features: Array[Double]): Array[Double] = {
-    getLightGBMBooster.featuresShap(Vectors.dense(features))
+    getFeatureShaps(Vectors.dense(features))
   }
 
   /**
     * Public method for pyspark API to get the sparse local SHAP feature importance values for an instance.
+    * The size must be that of the training data unless predictDisableShapeCheck is true.
     * @param size: The size of the sparse vector.
     * @param indices: The local instance or row indices to compute the SHAP values for.
     * @param values: The local instance or row values to compute the SHAP values for.
     * @return The local feature importance values.
     */
   def getSparseFeatureShaps(size: Int, indices: Array[Int], values: Array[Double]): Array[Double] = {
-    getLightGBMBooster.featuresShap(Vectors.sparse(size, indices, values))
+    getFeatureShaps(Vectors.sparse(size, indices, values))
   }
 
   /**
@@ -114,7 +123,7 @@ trait LightGBMModelMethods extends LightGBMModelParams with Logging {
     * @return The predicted leaf index.
     */
   protected def predictLeaf(features: Vector): Vector = {
-    Vectors.dense(getLightGBMBooster.predictLeaf(features))
+    Vectors.dense(getLightGBMBooster.predictLeaf(features, predictShapeCheckDisabled))
   }
 
   /**
@@ -123,7 +132,7 @@ trait LightGBMModelMethods extends LightGBMModelParams with Logging {
     * @return The SHAP local feature importance values.
     */
   protected def featuresShap(features: Vector): Vector = {
-    Vectors.dense(getLightGBMBooster.featuresShap(features))
+    Vectors.dense(getFeatureShaps(features))
   }
 
   protected def updateBoosterParamsBeforePredict(): Unit = {

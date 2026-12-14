@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import threading
+import weakref
+
 import torch
 from pyspark.ml.functions import predict_batch_udf
 from pyspark.ml import Transformer
@@ -20,6 +23,21 @@ from pyspark.sql.types import (
     ArrayType,
     FloatType,
 )
+
+
+class _LoadedModel:
+    """Holds a loaded model, so _loaded_models can refer to any model weakly."""
+
+    def __init__(self, model):
+        self.model = model
+
+
+# Models loaded in this Python process (for example, a reused PySpark worker), keyed by
+# modelName and runtime so that stages with different settings never share a model.
+# Values are weak: a model stays here only while a predict function from
+# _predict_batch_fn still uses it, such as one held by PySpark's ModelCache.
+_loaded_models = weakref.WeakValueDictionary()
+_loaded_models_lock = threading.Lock()
 
 
 class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
@@ -57,8 +75,11 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
         # Determine the default runtime based on CUDA availability
         default_runtime = "cuda" if torch.cuda.is_available() else "cpu"
 
-        # Override the provided runtime if CUDA is not available
-        effective_runtime = runtime if torch.cuda.is_available() else "cpu"
+        # Use the given runtime, or the default if none is given.
+        # Without CUDA, always use cpu.
+        effective_runtime = (
+            (runtime or default_runtime) if torch.cuda.is_available() else "cpu"
+        )
 
         self._setDefault(
             runtime=default_runtime,
@@ -97,7 +118,8 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
             raise ValueError(
                 "Invalid runtime specified. Choose from 'cpu', 'cuda', 'tensorrt'"
             )
-        self.setOrDefault(self.runtime, value)
+        self._set(runtime=value)
+        return self
 
     def getRuntime(self):
         return self.getOrDefault(self.runtime)
@@ -153,46 +175,55 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
 
         nav.optimize(model.encode, dataloader=_get_dataloader(), config=conf)
 
+    def _load_model(self, runtime):
+        """
+        Load the model for the given runtime.
+        """
+        from sentence_transformers import SentenceTransformer
+
+        modelName = self.getModelName()
+        model = SentenceTransformer(
+            modelName, device="cpu" if runtime == "cpu" else "cuda"
+        ).eval()
+
+        if runtime == "tensorrt":
+            import tensorrt as trt
+            import model_navigator as nav
+
+            # this forces navigator to use specific runtime
+            nav.inplace_config.strategy = nav.SelectedRuntimeStrategy(
+                "trt-fp16", "TensorRT"
+            )
+
+            moduleName = modelName.split("/")[1]
+            model = nav.Module(model, name=moduleName, forward_func="forward")
+            try:
+                nav.load_optimized()
+            except Exception:
+                self._optimize(model)
+                nav.load_optimized()
+
+        return model
+
     def _predict_batch_fn(self):
         """
         Create and return a function for batch prediction.
         """
-        from sentence_transformers import SentenceTransformer
-
         runtime = self.getRuntime()
-        if self.model == None:
-            global model
-            modelName = self.getModelName()
-
-            model = SentenceTransformer(
-                modelName, device="cpu" if runtime == "cpu" else "cuda"
-            ).eval()
-
-            if runtime in ("tensorrt"):
-                import tensorrt as trt
-                import model_navigator as nav
-
-                # this forces navigator to use specific runtime
-                nav.inplace_config.strategy = nav.SelectedRuntimeStrategy(
-                    "trt-fp16", "TensorRT"
-                )
-
-                moduleName = modelName.split("/")[1]
-                model = nav.Module(model, name=moduleName, forward_func="forward")
-                try:
-                    nav.load_optimized()
-                except Exception:
-                    self._optimize(model)
-                    nav.load_optimized()
-
-            self.model = model
+        key = (self.getModelName(), runtime)
+        with _loaded_models_lock:
+            loaded = _loaded_models.get(key)
+            if loaded is None:
+                loaded = _LoadedModel(self._load_model(runtime))
+                _loaded_models[key] = loaded
+        self.model = loaded.model
 
         def predict(inputs):
             """
             Predict method to encode inputs using the model.
             """
             with torch.no_grad():
-                output = model.encode(
+                output = loaded.model.encode(
                     inputs.tolist(), convert_to_tensor=False, show_progress_bar=False
                 )
 
@@ -201,7 +232,7 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
         return predict
 
     # Method to apply the transformation to the dataset
-    def _transform(self, dataset, spark):
+    def _transform(self, dataset):
         """
         Apply the transformation to the input dataset.
         """
@@ -209,20 +240,29 @@ class HuggingFaceSentenceEmbedder(Transformer, HasInputCol, HasOutputCol):
         output_col = self.getOutputCol()
 
         size = dataset.count()
-        self.setRowCount(size)
+        stage = self
+        if size < self.NUM_OPT_ROWS or not torch.cuda.is_available():
+            # Use the CPU for this call only, so the stage keeps its runtime.
+            stage = self.copy({self.runtime: "cpu"})
         if size >= self.NUM_OPT_ROWS:
             df = dataset.take(self.NUM_OPT_ROWS)
-            self.optData = [row[input_col] for row in df]
+            stage.optData = [row[input_col] for row in df]
 
         encode = predict_batch_udf(
-            self._predict_batch_fn,
+            stage._predict_batch_fn,
             return_type=ArrayType(FloatType()),
             batch_size=self.getBatchSize(),
         )
         return dataset.withColumn(output_col, encode(input_col))
 
-    def transform(self, dataset, spark=None):
+    def transform(self, dataset, params=None, spark=None):
         """
-        Public method to transform the dataset.
+        Public method to transform the dataset. Values in ``params`` override the
+        stage's params for this call only.
+
+        ``spark`` is unused and kept for compatibility. For the same reason, a
+        second positional argument that isn't a dict is ignored.
         """
-        return self._transform(dataset, spark)
+        if not isinstance(params, dict):
+            params = None
+        return super(HuggingFaceSentenceEmbedder, self).transform(dataset, params)

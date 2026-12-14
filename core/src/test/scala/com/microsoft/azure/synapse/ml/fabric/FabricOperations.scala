@@ -7,8 +7,7 @@ package com.microsoft.azure.synapse.ml.fabric
 
 import com.microsoft.azure.synapse.ml.Secrets
 import com.microsoft.azure.synapse.ml.build.BuildInfo
-import com.microsoft.azure.synapse.ml.core.env.PackageUtils
-import com.microsoft.azure.synapse.ml.core.env.PackageUtils.SparkMavenRepositoryList
+import com.microsoft.azure.synapse.ml.core.env.PackageUtils.{ScalaVersionSuffix, SparkMavenRepositoryList}
 import com.microsoft.azure.synapse.ml.fabric.FabricSchemas._
 import com.microsoft.azure.synapse.ml.io.http.RESTHelpers
 import com.microsoft.azure.synapse.ml.io.http.RESTHelpers._
@@ -49,6 +48,32 @@ private[fabric] object FabricArtifactNames {
     s"$storeName${StoreTimestampFormat.format(now)}${compact(uniqueId)}"
 
   private def compact(uniqueId: UUID): String = uniqueId.toString.replace("-", "")
+}
+
+// Fabric preinstalls SynapseML. Package runs use the install guide's settings for running another build,
+// so notebooks exercise the jar under test instead of the runtime's copy.
+private[fabric] object FabricSparkSettings {
+  private val Excludes: String = Seq(
+    "org.scala-lang:scala-reflect",
+    s"org.apache.spark:spark-tags_$ScalaVersionSuffix",
+    s"org.scalactic:scalactic_$ScalaVersionSuffix",
+    s"org.scalatest:scalatest_$ScalaVersionSuffix",
+    "com.fasterxml.jackson.core:jackson-databind").mkString(",")
+
+  def entries(platform: String, includePackages: Boolean): Seq[String] = {
+    val base = Seq(
+      s"'spark.executorEnv.IS_$platform': 'true'",
+      "'spark.executor.heartbeatInterval': '60s'")
+    if (!includePackages) base else {
+      val packages = s"com.microsoft.azure:synapseml-core_$ScalaVersionSuffix:${BuildInfo.version}"
+      Seq(
+        s"'spark.jars.repositories' : '$SparkMavenRepositoryList'",
+        s"'spark.jars.packages' : '$packages'") ++ base ++ Seq(
+        s"'spark.jars.excludes' : '$Excludes'",
+        "'spark.yarn.user.classpath.first' : 'true'",
+        "'spark.sql.parquet.enableVectorizedReader' : 'false'")
+    }
+  }
 }
 
 private[fabric] class FabricOperations(clientId: String, redirectUri: String, workspaceId: String)
@@ -96,19 +121,7 @@ private[fabric] class FabricOperations(clientId: String, redirectUri: String, wo
     val eTag = getETagFromArtifact(artifactId)
     val store = Secrets.ArtifactStore.capitalize
 
-    val sparkSettingsEntries = scala.collection.mutable.ListBuffer(
-      s"'spark.executorEnv.IS_$platform': 'true'",
-      "'spark.executor.heartbeatInterval': '60s'"
-    )
-
-    if (includePackages) {
-      val packages: String =
-        s"com.microsoft.azure:synapseml-core_${PackageUtils.ScalaVersionSuffix}:" + BuildInfo.version
-      sparkSettingsEntries.prepend(s"'spark.jars.packages' : '$packages'")
-      sparkSettingsEntries.prepend(s"'spark.jars.repositories' : '$SparkMavenRepositoryList'")
-    }
-
-    val sparkSettings = sparkSettingsEntries.mkString(",\n    ")
+    val sparkSettings = FabricSparkSettings.entries(platform, includePackages).mkString(",\n    ")
 
     val workloadPayload =
       s"""
@@ -281,8 +294,10 @@ private[fabric] class FabricOperations(clientId: String, redirectUri: String, wo
       val artifact = getArtifact(artifactId)
       val mwcToken = getMWCToken(
         artifact.capacityObjectId, workspaceId, artifactId, "SparkCore")
-      val batchId = getJobs(artifactId).find(p => p.artifactJobInstanceId == jobInstanceId).get
-        .artifactJobHistoryProperties("2")
+      val job = getJobs(artifactId).find(p => p.artifactJobInstanceId == jobInstanceId)
+      val batchId = job.flatMap(_.artifactJobHistoryProperties.get("2")).getOrElse(
+        throw new IllegalStateException(s"Job $jobInstanceId has no batch id; history property keys: " +
+          job.map(_.artifactJobHistoryProperties.keys.toSeq.sorted.mkString(", ")).getOrElse("job not listed")))
 
       val jobLog = getJobLog(artifactId, batchId, artifact.capacityObjectId, mwcToken)
       val activityId = getActivities(artifact.capacityObjectId, jobLog.id, mwcToken)
