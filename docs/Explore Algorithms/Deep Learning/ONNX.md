@@ -45,7 +45,7 @@ Choose the complete module coordinate matching the Spark runtime:
 | Spark runtime | Scala | SynapseML deep-learning coordinate |
 | --- | --- | --- |
 | Spark 3.5.x | 2.12 | `com.microsoft.azure:synapseml-deep-learning_2.12:1.2.0` |
-| Spark 4.0.1+ (`<4.1`) | 2.13 | `com.microsoft.azure:synapseml-deep-learning_2.13:1.1.3-spark4.0` |
+| Spark 4.0.1+ (`<4.1`) | 2.13 | `com.microsoft.azure:synapseml-deep-learning_2.13:1.2.0-spark4.0` |
 | Spark 4.1.x | 2.13 | `com.microsoft.azure:synapseml-deep-learning_2.13:1.2.0-spark4.1` |
 
 Resolve these modules from

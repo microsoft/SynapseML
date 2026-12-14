@@ -66,7 +66,7 @@ registration from overriding it:
 
 > The examples below use Spark 3.5 / Scala 2.12 with
 > `com.microsoft.azure:synapseml_2.12:1.2.0`. For Spark 4.0 use
-> `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0`; for Spark 4.1 use
+> `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.0`; for Spark 4.1 use
 > `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1`.
 
 ```R
