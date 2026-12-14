@@ -1010,10 +1010,8 @@ def _operation(plan, action, families):
             "release_plan_base64": payload,
             "release_plan_id": plan.plan_id,
         }
-        variables = {
-            "SYNAPSEML_RELEASE_PLAN_ID": plan.plan_id,
-            "SYNAPSEML_RELEASE_COMMIT": action["source_commit"],
-        }
+        # No queue-time variables: Azure makes them read-only, and every release
+        # job sets SYNAPSEML_RELEASE_* itself via `release_guard.py maven`.
     else:
         parameters = {
             "release_publish": True,

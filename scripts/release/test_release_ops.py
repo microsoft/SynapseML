@@ -2115,10 +2115,8 @@ def test_maven_queue_has_exact_release_source_and_contract_parameters(cli):
     assert command[command.index("--branch") + 1] == "refs/tags/v1.1.4"
     assert command[command.index("--commit-id") + 1] == OSS_SHA
     assert command_values(command, "--parameters")["publishRelease"] == "true"
-    assert command_values(command, "--variables") == {
-        "SYNAPSEML_RELEASE_PLAN_ID": plan.plan_id,
-        "SYNAPSEML_RELEASE_COMMIT": OSS_SHA,
-    }
+    # Queue-time variables are read-only in Azure, so release_guard could not set them.
+    assert "--variables" not in command
     cli.remote.succeed(101, plan, "oss", ["maven"])
     assert cli(plan=plan, apply=True)[0] == 0
     plan = release_plan(families=["maven"], repositories=["internal"])
@@ -2473,10 +2471,7 @@ def test_public_maven_and_private_publisher_require_separate_approvals(cli):
     assert maven["publishRelease"] == "true"
     assert maven["release_plan_id"] == plan.plan_id
     assert base64.b64decode(maven["release_plan_base64"]) == sealed
-    assert command_values(cli.remote.queued[0], "--variables") == {
-        "SYNAPSEML_RELEASE_COMMIT": OSS_SHA,
-        "SYNAPSEML_RELEASE_PLAN_ID": plan.plan_id,
-    }
+    assert "--variables" not in cli.remote.queued[0]
     cli.remote.succeed(101, plan, "oss", ["maven"])
     assert cli(plan=plan, apply=True)[0] == 0
     private_plan = release_plan(families=["upack"], repositories=["oss"])
@@ -2824,8 +2819,10 @@ def test_invalid_provenance_never_reports_complete_or_requeues(cli, corruption):
     ["id", "definition", "source", "parameters", "status", "variables", "repository"],
 )
 def test_real_build_response_validation_is_fail_closed(cli, corruption):
-    plan = release_plan(families=["maven"], repositories=["oss"])
-    cli.remote.missing = {("oss", "maven")}
+    # OSS Maven builds take no queue-time variables; publisher builds still do.
+    family = "upack" if corruption == "variables" else "maven"
+    plan = release_plan(families=[family], repositories=["oss"])
+    cli.remote.missing = {("oss", family)}
     assert cli(plan=plan, apply=True)[0] == 1
     build = cli.remote.builds[101]
     if corruption == "id":
@@ -2845,7 +2842,7 @@ def test_real_build_response_validation_is_fail_closed(cli, corruption):
     code, report, error = cli(plan=plan, apply=True)
     assert code == 1, error
     assert not report["complete"]
-    assert action(saved(cli), "oss", "maven")["status"] == "unknown"
+    assert action(saved(cli), "oss", family)["status"] == "unknown"
     assert len(cli.remote.queued) == 1
 
 
