@@ -3,7 +3,7 @@ name: synapseml-branches
 description: >-
   Resolve SynapseML branch-specific rules, runtime baselines, sync policy, and
   CI expectations. Use before editing, rebasing, merging, testing, or declaring
-  readiness for master, spark4.0, spark4.1, port/sync branches, or a PR
+  readiness for master, spark4.0, spark4.1, spark4.3, port/sync branches, or a PR
   whose base branch determines behavior.
 compatibility: SynapseML repository with git and GitHub CLI.
 ---
@@ -15,9 +15,9 @@ the runtime, sync policy, or CI that must pass.
 
 ## Active branches
 
-Only `master`, `spark4.0`, and `spark4.1` are active. Requests to work on
-"branches", "all branches", or branch syncs mean these three unless the user
-explicitly names another target. This scope also applies when repairing
+Only `master`, `spark4.0`, `spark4.1`, and `spark4.3` are active. Requests to
+work on "branches", "all branches", or branch syncs mean these four unless the
+user explicitly names another target. This scope also applies when repairing
 downstream SynapseML-Internal compatibility checks.
 
 Historical remote refs are not evidence that a branch is active. Do not create,
@@ -38,6 +38,8 @@ branch active.
      [branch-spark4p0.md](references/branch-spark4p0.md).
    - `spark4.1` ->
      [branch-spark4p1.md](references/branch-spark4p1.md).
+   - `spark4.3` ->
+     [branch-spark4p3.md](references/branch-spark4p3.md).
    - Any other explicitly requested target ->
      [branch-fallback.md](references/branch-fallback.md). Verify its historical
      configuration rather than assuming an active branch's baseline.
