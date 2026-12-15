@@ -198,10 +198,17 @@ def test_strict_json_depth_guard_runs_before_parser(monkeypatch):
 
     monkeypatch.setattr(config.json, "loads", spy_loads)
     assert config.strict_json("[[[0]]]") == [[[0]]]
-    assert calls == ["[[[0]]]"]
-    with pytest.raises(ValueError, match="JSON nesting"):
-        config.strict_json("[[[[0]]]]")
-    assert calls == ["[[[0]]]"]
+    assert config.strict_json(b"\xef\xbb\xbf[[[0]]]") == [[[0]]]
+    assert config.strict_json(bytearray(b"\xef\xbb\xbf[[[0]]]")) == [[[0]]]
+    assert calls == ["[[[0]]]", "[[[0]]]", "[[[0]]]"]
+    for too_deep in (
+        "[[[[0]]]]",
+        b"\xef\xbb\xbf[[[[0]]]]",
+        bytearray(b"\xef\xbb\xbf[[[[0]]]]"),
+    ):
+        with pytest.raises(ValueError, match="JSON nesting"):
+            config.strict_json(too_deep)
+    assert calls == ["[[[0]]]", "[[[0]]]", "[[[0]]]"]
 
 
 @pytest.mark.parametrize("python_scanner", [False, True], ids=["default", "python"])
