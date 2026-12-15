@@ -401,6 +401,28 @@ targets silently or move tags. A separately reviewed doc correction may restore
 retained pins after unchanged primary integration. Until reconciled, keep
 deployment blocked rather than weakening the lock.
 
+## Release Spark 4.3 separately
+
+`spark4.3` (Spark 4.3, Python 3.15, Scala 2.13) is not a default or workflow
+target: `release-tag.yml`, bootstrap and release notes still manage only
+`master`, `spark4.0` and `spark4.1`. Release it after the primary release as its
+own public OSS Maven plan, ledger and approval; never add it to an approved plan.
+Create local `v1.2.0-spark4.3` and `v1.2.0-python3.15` tags on the reviewed
+`spark4.3` commit, push them with `release_guard.py push-tags`, then:
+
+```bash
+mkdir -p ../release-runs/v1.2.0/oss-spark4.3
+python scripts/release/release_matrix.py \
+  --version 1.2.0 --repositories oss --families maven --targets spark4.3 \
+  --oss-commit "spark4.3=$SPARK43_SHA" \
+  --output ../release-runs/v1.2.0/oss-spark4.3/plan.json
+```
+
+Preflight and publish it as in [step 3](#3-preflight-and-publish). It publishes
+Maven `1.2.0-spark4.3` and `SynapseMLExamplesv1.2.0-spark4.3.dbc`, not PyPI,
+API docs or release notes. Private publisher plans reject `spark4.3` because it
+has no private publisher jobs.
+
 ## Before the automation PR is merged
 
 Normal tagging requires primary source on master; new preparation/notes

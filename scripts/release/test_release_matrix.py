@@ -13,7 +13,14 @@ import pytest
 from test_release_config import private_profile  # noqa: F401
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from release_matrix import build_plan, parse_iterations, render_text  # noqa: E402
+from release_matrix import (  # noqa: E402
+    build_plan,
+    load_plan,
+    parse_iterations,
+    plan_digest,
+    plan_to_dict,
+    render_text,
+)
 
 
 def _by_key(plan):
@@ -383,3 +390,105 @@ def test_cli_rejects_invalid_iterations(args):
     from release_matrix import main
 
     assert main(args) == 2
+
+
+APPROVED_THREE_TARGET_PLAN = {
+    "schema_version": 4,
+    "plan_id": "6864dd090cb1c99ccf9ec5d2b5775fb3f53278537bf30e86cf1088a1723aa2b1",
+    "oss_version": "1.2.0",
+    "scope": "full",
+    "families": ["maven"],
+    "repositories": ["oss"],
+    "mode": "production",
+    "ado_org": "https://msdata.visualstudio.com",
+    "ado_project": "A365",
+    "oss_maven_pipeline_id": 17563,
+    "targets": [
+        {
+            "key": "master",
+            "branch": "master",
+            "base_branch": None,
+            "spark": "3.5",
+            "python": "3.11",
+            "scala": "2.12",
+            "oss_tags": ["v1.2.0", "v1.2.0-spark3.5", "v1.2.0-python3.11"],
+            "oss_maven_tag": "v1.2.0",
+            "oss_maven_version": "1.2.0",
+            "oss_commit": "224dd4f7881cad2c5d51fb0fdd118c7df52cc43c",
+        },
+        {
+            "key": "spark4.0",
+            "branch": "spark4.0",
+            "base_branch": "master",
+            "spark": "4.0",
+            "python": "3.12",
+            "scala": "2.13",
+            "oss_tags": ["v1.2.0-spark4.0", "v1.2.0-python3.12"],
+            "oss_maven_tag": "v1.2.0-spark4.0",
+            "oss_maven_version": "1.2.0-spark4.0",
+            "oss_commit": "620cb2a0db4b8e6ad2a46257ae9ee115699d39d6",
+        },
+        {
+            "key": "spark4.1",
+            "branch": "spark4.1",
+            "base_branch": "spark4.0",
+            "spark": "4.1",
+            "python": "3.13",
+            "scala": "2.13",
+            "oss_tags": ["v1.2.0-spark4.1", "v1.2.0-python3.13"],
+            "oss_maven_tag": "v1.2.0-spark4.1",
+            "oss_maven_version": "1.2.0-spark4.1",
+            "oss_commit": "fc56e2d9d399ebc356630a96e7f839dc0655187d",
+        },
+    ],
+}
+
+
+def test_new_targets_keep_an_approved_three_target_plan_valid():
+    import copy
+
+    data = copy.deepcopy(APPROVED_THREE_TARGET_PLAN)
+    plan = load_plan(data, require_bound=True)
+    assert plan_digest(data) == data["plan_id"] == plan.plan_id
+    assert plan_to_dict(plan) == APPROVED_THREE_TARGET_PLAN
+    regenerated = build_plan(
+        "1.2.0",
+        target_keys=["master", "spark4.0", "spark4.1"],
+        oss_commits={t["key"]: t["oss_commit"] for t in data["targets"]},
+    )
+    assert regenerated.plan_id == data["plan_id"]
+
+
+def test_spark43_is_a_public_only_follow_on_target():
+    commit = "c" * 40
+    plan = build_plan(
+        "1.2.0", target_keys=["spark4.3"], oss_commits={"spark4.3": commit}
+    )
+    (target,) = plan.targets
+    assert (target.branch, target.base_branch, target.spark) == (
+        "spark4.3",
+        "spark4.1",
+        "4.3",
+    )
+    assert (target.python, target.scala) == ("3.15", "2.13")
+    assert target.oss_maven_version == "1.2.0-spark4.3"
+    assert target.oss_maven_tag == "v1.2.0-spark4.3"
+    assert target.oss_tags == ["v1.2.0-spark4.3", "v1.2.0-python3.15"]
+    assert target.oss_commit == commit
+    data = plan_to_dict(plan)
+    assert load_plan(data, require_bound=True).plan_id == plan.plan_id
+    assert "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.3" in render_text(plan)
+    assert [t.key for t in build_plan("1.2.0").targets] == ["master", "spark4.1"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"families": ["pip"]},
+        {"repositories": ["internal"], "families": ["maven"]},
+        {"repositories": ["oss", "internal"], "families": ["maven"]},
+    ],
+)
+def test_private_plans_reject_targets_without_publisher_jobs(kwargs):
+    with pytest.raises(ValueError, match="no private publisher jobs"):
+        build_plan("1.2.0", target_keys=["master", "spark4.3"], **kwargs)

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from release_matrix import (
     DEFAULT_TARGET_KEYS,
-    TARGETS,
+    WORKFLOW_TARGET_KEYS,
     build_plan,
     load_plan,
     parse_plan_json,
@@ -54,7 +54,7 @@ def full_release(version, skip_spark40="false", include_spark40="false"):
         )
     return build_plan(
         version,
-        target_keys=[target.key for target in TARGETS]
+        target_keys=list(WORKFLOW_TARGET_KEYS)
         if include_spark40 == "true"
         else list(DEFAULT_TARGET_KEYS),
     )
