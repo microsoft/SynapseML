@@ -409,7 +409,7 @@ class TestMustAnchor:
         r = _analyze(f'"com.microsoft.azure" % "synapseml_2.12" % "{V}"')
         assert r.matches and not r.unanchored
 
-    @pytest.mark.parametrize("port", ["spark4.0", "spark4.1"])
+    @pytest.mark.parametrize("port", ["spark4.0", "spark4.1", "spark4.3"])
     def test_sbt_spark_port_line_anchored(self, port):
         r = _analyze(f'"com.microsoft.azure" % "synapseml_2.13" % "{V}-{port}"')
         assert r.matches and not r.unanchored
@@ -465,7 +465,7 @@ class TestMustAnchor:
         )
         assert r.matches and not r.unanchored
 
-    @pytest.mark.parametrize("python_version", ["3.12", "3.13"])
+    @pytest.mark.parametrize("python_version", ["3.12", "3.13", "3.15"])
     def test_pipeline_snapshot_file_anchored_version(self, python_version):
         r = _analyze(
             f"{V}-python{python_version}-102-bfba9c82-SNAPSHOT",
