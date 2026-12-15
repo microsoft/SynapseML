@@ -378,7 +378,11 @@ val settings = Seq(
     "--add-opens=java.base/sun.util.calendar=ALL-UNNAMED",
     "--add-opens=java.security.jgss/sun.security.krb5=ALL-UNNAMED",
     "--add-opens=java.sql/java.sql=ALL-UNNAMED",
-    "--add-modules=java.sql"
+    "--add-modules=java.sql",
+    // Spark 4.3 changed LongToUnsafeRowMap.init to use MemoryConsumer.allocatePage(1m) with a
+    // default 1-core UnifiedMemoryManager built from JVM system properties, which otherwise rounds
+    // every small broadcast-join map up to a 64 MiB heap page and OOMs iterative causal tests.
+    "-Dspark.buffer.pageSize=1m"
   ),
   assembly / test := {},
   assembly / assemblyMergeStrategy := {

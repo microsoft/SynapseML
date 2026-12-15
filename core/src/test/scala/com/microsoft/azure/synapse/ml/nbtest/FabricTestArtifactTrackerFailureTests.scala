@@ -223,17 +223,26 @@ private[nbtest] trait FabricTestArtifactTrackerFailureTests extends AnyFunSuite 
     assert(attempted == Seq("job", "store"))
   }
 
-  test("Rewrite deprecated WASB schemes to ABFS for Fabric Runtime 2.1 notebooks") {
+  test("Stage public WASB datasets over HTTPS for Fabric Runtime 2.1 notebooks") {
     val input =
-      """df1 = spark.read.parquet("wasbs://publicwasb@mmlspark.blob.core.windows.net/AdultCensusIncome.parquet")
-        |df2 = spark.read.csv("wasb://publicwasb@mmlspark.blob.core.windows.net/sample.csv")
+      """#!/usr/bin/env python
+        |# coding: utf-8
+        |df1 = spark.read.parquet("wasbs://publicwasb@mmlspark.blob.core.windows.net/AdultCensusIncome.parquet")
+        |df2 = spark.read.csv('wasb://publicwasb@mmlspark.blob.core.windows.net/sample.csv')
         |df3 = spark.read.parquet("abfss://publicwasb@mmlspark.blob.core.windows.net/existing.parquet")
         |""".stripMargin
     val rewritten = FabricNotebookTests.rewriteWasbSchemes(input)
-    assert(rewritten.contains("abfss://publicwasb@mmlspark.blob.core.windows.net/AdultCensusIncome.parquet"))
-    assert(rewritten.contains("abfs://publicwasb@mmlspark.blob.core.windows.net/sample.csv"))
-    assert(rewritten.contains("abfss://publicwasb@mmlspark.blob.core.windows.net/existing.parquet"))
-    assert(!rewritten.contains("wasbs://"))
-    assert(!rewritten.contains("wasb://"))
+    assert(rewritten.startsWith("#!/usr/bin/env python\n# coding: utf-8\n"))
+    assert(rewritten.contains("def _synapseml_stage_wasb(url):"))
+    assert(rewritten.contains(
+      """_synapseml_stage_wasb("wasbs://publicwasb@mmlspark.blob.core.windows.net/AdultCensusIncome.parquet")"""))
+    assert(rewritten.contains(
+      """_synapseml_stage_wasb('wasb://publicwasb@mmlspark.blob.core.windows.net/sample.csv')"""))
+    assert(rewritten.contains(
+      """spark.read.parquet("abfss://publicwasb@mmlspark.blob.core.windows.net/existing.parquet")"""))
+    assert(FabricNotebookTests.rewriteWasbSchemes(rewritten) == rewritten)
+
+    val noWasb = """df = spark.read.parquet("abfss://c@a.dfs.core.windows.net/x.parquet")"""
+    assert(FabricNotebookTests.rewriteWasbSchemes(noWasb) == noWasb)
   }
 }

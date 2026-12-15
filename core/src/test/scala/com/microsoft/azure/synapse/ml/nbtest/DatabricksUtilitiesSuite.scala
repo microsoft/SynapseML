@@ -575,7 +575,7 @@ class DatabricksUtilitiesSuite extends AnyFunSuite {
           .map(_.asJsObject.fields("package").convertTo[String])
       }
 
-    assert(packages.contains("pytorch-lightning==2.4.0"))
+    assert(packages.contains("pytorch-lightning==1.5.0"))
     assert(packages.contains("transformers==4.49.0"))
     assert(packages.contains("huggingface-hub==0.26.0"))
     assert(packages.contains("sentence-transformers==4.0.2"))
