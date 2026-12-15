@@ -222,4 +222,18 @@ private[nbtest] trait FabricTestArtifactTrackerFailureTests extends AnyFunSuite 
     tracker.cleanup()
     assert(attempted == Seq("job", "store"))
   }
+
+  test("Rewrite deprecated WASB schemes to ABFS for Fabric Runtime 2.1 notebooks") {
+    val input =
+      """df1 = spark.read.parquet("wasbs://publicwasb@mmlspark.blob.core.windows.net/AdultCensusIncome.parquet")
+        |df2 = spark.read.csv("wasb://publicwasb@mmlspark.blob.core.windows.net/sample.csv")
+        |df3 = spark.read.parquet("abfss://publicwasb@mmlspark.blob.core.windows.net/existing.parquet")
+        |""".stripMargin
+    val rewritten = FabricNotebookTests.rewriteWasbSchemes(input)
+    assert(rewritten.contains("abfss://publicwasb@mmlspark.blob.core.windows.net/AdultCensusIncome.parquet"))
+    assert(rewritten.contains("abfs://publicwasb@mmlspark.blob.core.windows.net/sample.csv"))
+    assert(rewritten.contains("abfss://publicwasb@mmlspark.blob.core.windows.net/existing.parquet"))
+    assert(!rewritten.contains("wasbs://"))
+    assert(!rewritten.contains("wasb://"))
+  }
 }

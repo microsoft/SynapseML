@@ -521,7 +521,7 @@ def test_spark43_ci_uses_supported_runtime():
         data["variables"]["JAVA_TOOL_OPTIONS"]
         == "--add-opens=java.prefs/java.util.prefs=ALL-UNNAMED"
     )
-    assert 'addSbtPlugin("org.scoverage" % "sbt-scoverage" % "2.4.0")' in (
+    assert 'addSbtPlugin("org.scoverage" % "sbt-scoverage" % "2.4.2")' in (
         PLUGINS_SBT.read_text()
     )
 
@@ -1317,10 +1317,11 @@ def test_build_docker_reuses_bootstrap_layers_and_emits_progress():
     assert demo_bootstrap == minimal_bootstrap
     assert "pip install --no-cache-dir" in DEMO_DOCKERFILE.read_text()
     assert "pip install --no-cache-dir" in MINIMAL_DOCKERFILE.read_text()
-    assert 'conda install -y "python=${PYTHON_VERSION}"' in DEMO_DOCKERFILE.read_text()
-    assert (
-        'conda install -y "python=${PYTHON_VERSION}"' in MINIMAL_DOCKERFILE.read_text()
-    )
+    assert "conda create -y -p /opt/conda-env" in DEMO_DOCKERFILE.read_text()
+    assert "conda create -y -p /opt/conda-env" in MINIMAL_DOCKERFILE.read_text()
+    assert '"python=${PYTHON_VERSION}"' in DEMO_DOCKERFILE.read_text()
+    assert '"python=${PYTHON_VERSION}"' in MINIMAL_DOCKERFILE.read_text()
+    assert '"pyspark==${SPARK_VERSION}"' in MINIMAL_DOCKERFILE.read_text()
     assert "PYTHON_VERSION build argument is required" in DEMO_DOCKERFILE.read_text()
     assert "PYTHON_VERSION build argument is required" in MINIMAL_DOCKERFILE.read_text()
 

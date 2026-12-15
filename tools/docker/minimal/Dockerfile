@@ -43,12 +43,19 @@ RUN wget https://archive.apache.org/dist/spark/spark-${SPARK_VERSION}/spark-${SP
     && rm spark-${SPARK_VERSION}-bin-hadoop${HADOOP_VERSION}.tgz
 
 # SYNAPSEML_BOOTSTRAP_END
-# Install image-specific Python dependencies.
+# Install image-specific Python dependencies into a dedicated environment so
+# conda-forge can solve Python versions newer than Miniconda base; install
+# pyspark via pip so its version matches SPARK_VERSION on Python 3.15.
 RUN test -n "${PYTHON_VERSION}" \
       || (echo "PYTHON_VERSION build argument is required" >&2; exit 1) \
-    && conda install -y "python=${PYTHON_VERSION}" pyspark \
-    && pip install --no-cache-dir --upgrade "PyJWT>=2.12.0" \
+    && conda create -y -p /opt/conda-env -c conda-forge --override-channels \
+      "python=${PYTHON_VERSION}" pip \
+    && /opt/conda-env/bin/pip install --no-cache-dir \
+      "pyspark==${SPARK_VERSION}" \
+      "PyJWT>=2.12.0" \
     && conda clean --all --yes
+
+ENV PATH=/opt/conda-env/bin:${PATH}
 
 ENV SPARK_HOME=/opt/spark
 ENV PYTHONPATH=${SPARK_HOME}/python/:${SPARK_HOME}/python/lib/py4j*

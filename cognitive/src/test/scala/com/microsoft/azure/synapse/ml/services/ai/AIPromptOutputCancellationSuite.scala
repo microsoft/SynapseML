@@ -78,6 +78,8 @@ class AIPromptOutputCancellationSuite extends AIPromptOutputTestBase {
             driver.set(Thread.currentThread())
             try {
               AIPromptOutput.transformObserved(stage, data, event => if (event == "batch_committed") {
+                // Spark 4.3 defaults spark.sql.functionResolution.sessionOrder to "second" (builtin before session).
+                session.conf.set("spark.sql.functionResolution.sessionOrder", "first")
                 session.udf.register("lower", (text: String) => "changed:" + text)
                 startHolder.countDown()
                 assert(holding.await(10, TimeUnit.SECONDS))

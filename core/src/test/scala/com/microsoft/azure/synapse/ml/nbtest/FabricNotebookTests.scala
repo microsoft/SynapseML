@@ -8,6 +8,8 @@ import com.microsoft.azure.synapse.ml.core.test.base.TestBase
 import com.microsoft.azure.synapse.ml.fabric.{FabricTestConstants, HasFabricOperationsConnection}
 
 import java.io.{File, PrintWriter}
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.concurrent.{ExecutorService, Executors, TimeUnit}
 import scala.collection.mutable.ListBuffer
 import scala.concurrent.duration.Duration
@@ -154,10 +156,12 @@ class FabricSmokeTests extends TestBase with HasFabricNotebookTestConnection {
 class FabricNotebookTests extends TestBase with HasFabricNotebookTestConnection {
   protected def discoverNotebooks(): Array[File] = {
     SharedNotebookE2ETestUtilities.generateNotebooks()
-    FileUtilities.recursiveListFiles(SharedNotebookE2ETestUtilities.NotebooksDir)
+    val files = FileUtilities.recursiveListFiles(SharedNotebookE2ETestUtilities.NotebooksDir)
       .filter(_.getAbsolutePath.endsWith(".py"))
       .filter(f => FabricNotebookTests.IncludedNotebooks.exists(f.getName.startsWith))
       .sortBy(_.getAbsolutePath)
+    files.foreach(FabricNotebookTests.rewriteWasbSchemes)
+    files
   }
 
   val selectedPythonFiles: Array[File] = discoverNotebooks()
@@ -298,6 +302,19 @@ object FabricNotebookTests {
     failures.headOption.foreach { failure =>
       failures.tail.foreach(failure.addSuppressed)
       throw failure
+    }
+  }
+
+  // Fabric Runtime 2.1 removed the WASB driver; rewrite wasb(s):// URLs in generated
+  // notebook scripts to abfs(s):// so FNS blob storage reads use the ABFS driver.
+  private[nbtest] def rewriteWasbSchemes(content: String): String =
+    content.replace("wasbs://", "abfss://").replace("wasb://", "abfs://")
+
+  private[nbtest] def rewriteWasbSchemes(file: File): Unit = {
+    val content = Files.readString(file.toPath, StandardCharsets.UTF_8)
+    val rewritten = rewriteWasbSchemes(content)
+    if (rewritten != content) {
+      Files.writeString(file.toPath, rewritten, StandardCharsets.UTF_8)
     }
   }
 

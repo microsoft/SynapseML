@@ -19,9 +19,9 @@ dependencies:
     - pyspark==4.3.0
     - pandas==3.1.1
     - wheel
-    - sphinx==7.4.7
-    - sphinx_paramlinks==0.6.0
-    - sphinx_rtd_theme
+    - sphinx==9.2.0
+    - sphinx_paramlinks==0.6.1
+    - sphinx_rtd_theme>=3.1.0
     - coverage
     - pytest
     - pytest-cov

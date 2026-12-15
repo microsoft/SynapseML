@@ -588,6 +588,8 @@ class AIPromptInitializationSuite extends AIPromptOutputTestBase {
       val qualified = AIPromptDelta.qualify(session, root)
       val before = AIPromptDelta.control(session, qualified)
       assert(before.state == "running" && before.owner.isDefined && server.requests.get() == 0)
+      // Spark 4.3 defaults spark.sql.functionResolution.sessionOrder to "second" (builtin before session).
+      session.conf.set("spark.sql.functionResolution.sessionOrder", "first")
       session.udf.register("lower", (text: String) => Seq("changed:" + text))
       val owned = intercept[IllegalArgumentException](stage.resume(session))
       assert(owned.getMessage.contains("already has an owner"))
@@ -612,6 +614,8 @@ class AIPromptInitializationSuite extends AIPromptOutputTestBase {
       val rows = original.collect().toSet
       val before = AIPrompt.getOutputStatus(session, root)
       assert(before.isComplete && before.ownerToken.isEmpty && server.requests.get() == 2)
+      // Spark 4.3 defaults spark.sql.functionResolution.sessionOrder to "second" (builtin before session).
+      session.conf.set("spark.sql.functionResolution.sessionOrder", "first")
       session.udf.register("lower", (text: String) => Seq("changed:" + text))
       val resumed = stage.resume(session)
       assert(resumed.schema == original.schema && resumed.collect().toSet == rows)

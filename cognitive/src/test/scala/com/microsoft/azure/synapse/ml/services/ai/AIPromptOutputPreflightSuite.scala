@@ -167,6 +167,8 @@ class AIPromptOutputPreflightSuite extends AIPromptOutputTestBase {
         """{"choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}]}"""
       Using.resource(new AIRecordingServer((count, _) => {
         if (count > initiallyCommitted && rebound.compareAndSet(false, true)) {
+          // Spark 4.3 defaults spark.sql.functionResolution.sessionOrder to "second" (builtin before session).
+          session.conf.set("spark.sql.functionResolution.sessionOrder", "first")
           session.udf.register("lower", (text: String) => "changed:" + text)
         }
         200 -> reply

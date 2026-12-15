@@ -43,12 +43,16 @@ RUN wget https://archive.apache.org/dist/spark/spark-${SPARK_VERSION}/spark-${SP
     && rm spark-${SPARK_VERSION}-bin-hadoop${HADOOP_VERSION}.tgz
 
 # SYNAPSEML_BOOTSTRAP_END
-# Install image-specific Python dependencies.
+# Install image-specific Python dependencies into a dedicated environment so
+# conda-forge can solve Python versions newer than Miniconda base.
 RUN test -n "${PYTHON_VERSION}" \
       || (echo "PYTHON_VERSION build argument is required" >&2; exit 1) \
-    && conda install -y "python=${PYTHON_VERSION}" jupyter \
-    && pip install --no-cache-dir --upgrade "PyJWT>=2.12.0" \
+    && conda create -y -p /opt/conda-env -c conda-forge --override-channels \
+      "python=${PYTHON_VERSION}" pip jupyter \
+    && /opt/conda-env/bin/pip install --no-cache-dir --upgrade "PyJWT>=2.12.0" \
     && conda clean --all --yes
+
+ENV PATH=/opt/conda-env/bin:${PATH}
 
 # Spark 4.3.0 ships Netty 4.2.13.Final upstream (the Spark 3.5 Netty 4.1.96 -> 4.1.118 patch does not apply).
 

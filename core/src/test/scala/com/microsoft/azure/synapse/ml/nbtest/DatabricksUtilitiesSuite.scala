@@ -575,12 +575,16 @@ class DatabricksUtilitiesSuite extends AnyFunSuite {
           .map(_.asJsObject.fields("package").convertTo[String])
       }
 
+    assert(packages.contains("pytorch-lightning==2.4.0"))
     assert(packages.contains("transformers==4.49.0"))
     assert(packages.contains("huggingface-hub==0.26.0"))
     assert(packages.contains("sentence-transformers==4.0.2"))
     assert(packages.contains("accelerate==0.26.0"))
+    assert(!packages.exists(_.startsWith("protobuf==")))
     assert(!packages.exists(_.startsWith("torch==")))
     assert(!packages.exists(_.startsWith("torchvision==")))
+    assert(DatabricksUtilities.PipPackages.contains("mlflow==3.18.1"))
+    assert(!DatabricksUtilities.PipPackages.exists(_.startsWith("numpy==")))
   }
 
   test("Select all GPU notebooks in deterministic order") {

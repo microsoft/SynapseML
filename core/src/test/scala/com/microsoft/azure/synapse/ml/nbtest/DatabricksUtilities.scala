@@ -188,9 +188,10 @@ object DatabricksUtilities {
     "bs4",
     "plotly",
     "Pillow",
-    "onnxmltools==1.7.0",
+    "onnxmltools==1.17.0",
     "lightgbm",
-    "mlflow==2.21.3",
+    // MLflow 3.x preserves DBR 19's protobuf 6.x, pyarrow 21.x, and numpy 2.x.
+    "mlflow==3.18.1",
     "langchain==1.3.14",
     "langchain-classic==1.0.8",
     "langchain-community==0.4.2",
@@ -200,8 +201,6 @@ object DatabricksUtilities {
     "pdfminer.six",
     "sqlparse",
     // "raiwidgets", // Broken on ADB
-    "interpret-community",
-    "numpy==1.26.4",
     "unstructured==0.10.24",
     "pytesseract"
   )
@@ -228,13 +227,12 @@ object DatabricksUtilities {
   // TODO: install synapse.ml.dl wheel package here
   val GPULibraries: String = List(
     Map("maven" -> Map("coordinates" -> PackageMavenCoordinate, "repo" -> PackageRepository)),
-    Map("pypi" -> Map("package" -> "pytorch-lightning==1.5.0")),
+    Map("pypi" -> Map("package" -> "pytorch-lightning==2.4.0")),
     Map("pypi" -> Map("package" -> "transformers==4.49.0")),
     Map("pypi" -> Map("package" -> "huggingface-hub==0.26.0")),
     Map("pypi" -> Map("package" -> "sentence-transformers==4.0.2")),
     Map("pypi" -> Map("package" -> "jinja2==3.1.6")),
     Map("pypi" -> Map("package" -> "petastorm==0.12.1")),
-    Map("pypi" -> Map("package" -> "protobuf==5.29.4")),
     Map("pypi" -> Map("package" -> "accelerate==0.26.0"))
   ).toJson.compactPrint
 
