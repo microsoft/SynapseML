@@ -21,7 +21,7 @@ their corresponding branches.
 | Code line | Spark runtime | Scala | Python baseline | Release tag | Python package | Maven coordinate |
 | --- | --- | --- | --- | --- | --- | --- |
 | [`master`](https://github.com/microsoft/SynapseML/tree/master) | Spark 3.5.x | 2.12 | Python 3.11 | [`v1.2.0`](https://github.com/microsoft/SynapseML/tree/v1.2.0) | `synapseml==1.2.0` | `com.microsoft.azure:synapseml_2.12:1.2.0` |
-| [`spark4.0`](https://github.com/microsoft/SynapseML/tree/spark4.0) | Spark 4.0.1+ (`<4.1`) | 2.13 | Python 3.12 | [`v1.1.3-spark4.0`](https://github.com/microsoft/SynapseML/tree/v1.1.3-spark4.0) | `synapseml==1.1.3` | `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0` |
+| [`spark4.0`](https://github.com/microsoft/SynapseML/tree/spark4.0) | Spark 4.0.1+ (`<4.1`) | 2.13 | Python 3.12 | [`v1.2.0-spark4.0`](https://github.com/microsoft/SynapseML/tree/v1.2.0-spark4.0) | `synapseml==1.2.0` | `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.0` |
 | [`spark4.1`](https://github.com/microsoft/SynapseML/tree/spark4.1) | Spark 4.1.x | 2.13 | Python 3.13 | [`v1.2.0-spark4.1`](https://github.com/microsoft/SynapseML/tree/v1.2.0-spark4.1) | `synapseml==1.2.0` | `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1` |
 
 New releases update the `master` and `spark4.1` builds by default. Maintainers
@@ -108,7 +108,7 @@ python -m pip install "synapseml==1.2.0" "pyspark>=4.1,<4.2"
 **Spark 4.0 / Python 3.12**
 
 ```bash
-python -m pip install "synapseml==1.1.3" "pyspark>=4.0.1,<4.1"
+python -m pip install "synapseml==1.2.0" "pyspark>=4.0.1,<4.1"
 ```
 
 **Spark 3.5 / Python 3.11**
@@ -128,7 +128,7 @@ from pyspark.sql import SparkSession
 # Spark 4.1. Select the coordinate matching the PySpark command used above.
 synapseml_coordinate = "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1"
 # Spark 4.0:
-# synapseml_coordinate = "com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0"
+# synapseml_coordinate = "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.0"
 # Spark 3.5:
 # synapseml_coordinate = "com.microsoft.azure:synapseml_2.12:1.2.0"
 
@@ -162,7 +162,7 @@ libraryDependencies +=
 ```scala
 resolvers += "SynapseML" at "https://mmlspark.blob.core.windows.net/maven"
 libraryDependencies +=
-  "com.microsoft.azure" % "synapseml_2.13" % "1.1.3-spark4.0"
+  "com.microsoft.azure" % "synapseml_2.13" % "1.2.0-spark4.0"
 ```
 
 **Spark 3.5**
@@ -187,7 +187,7 @@ pyspark --repositories "https://mmlspark.blob.core.windows.net/maven" \
 ```bash
 # Spark 4.0
 pyspark --repositories "https://mmlspark.blob.core.windows.net/maven" \
-  --packages "com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0"
+  --packages "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.0"
 ```
 
 ```bash
@@ -250,7 +250,7 @@ Use one of these exact Maven coordinates:
 - Spark 4.1 / Scala 2.13:
   `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1`
 - Spark 4.0 / Scala 2.13:
-  `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0`
+  `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.0`
 - Spark 3.5 / Scala 2.12:
   `com.microsoft.azure:synapseml_2.12:1.2.0`
 
@@ -260,7 +260,7 @@ library to the target cluster, and restart it before importing `synapse.ml`.
 Import the example notebooks from the release tag matching your runtime:
 
 - [Spark 3.5 notebooks](https://github.com/microsoft/SynapseML/tree/v1.2.0/docs)
-- [Spark 4.0 notebooks](https://github.com/microsoft/SynapseML/tree/v1.1.3-spark4.0/docs)
+- [Spark 4.0 notebooks](https://github.com/microsoft/SynapseML/tree/v1.2.0-spark4.0/docs)
 - [Spark 4.1 notebooks](https://github.com/microsoft/SynapseML/tree/v1.2.0-spark4.1/docs)
 
 New automated releases include runtime-matched Databricks archives linked in

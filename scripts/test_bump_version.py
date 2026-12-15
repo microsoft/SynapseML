@@ -339,6 +339,18 @@ class TestMustAnchor:
         r = _analyze(f'os.getenv("SYNAPSEML_VERSION", "{V}")')
         assert r.matches and not r.unanchored
 
+    @pytest.mark.parametrize(
+        "line",
+        [
+            f"ARG SYNAPSEML_VERSION={V}-spark4.0",
+            f'export SYNAPSEML_VERSION="{V}-spark4.0"',
+            f'os.getenv("SYNAPSEML_VERSION", "{V}-spark4.0")',
+        ],
+    )
+    def test_spark_port_version_defaults(self, line):
+        r = _analyze(line)
+        assert r.matches and not r.unanchored
+
     def test_docker_image(self):
         r = _analyze(f"mcr.microsoft.com/mmlspark/release:{V}")
         assert r.matches and not r.unanchored
