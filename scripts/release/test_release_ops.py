@@ -2104,6 +2104,24 @@ def test_missing_unselected_maven_is_dependency_not_implicit_queue(cli):
     assert "maven" in json.dumps(report["actions"])
 
 
+def test_spark43_follow_on_plan_queues_only_its_public_maven_tag(cli):
+    cli.remote.missing = {("oss", "maven")}
+    plan = release_plan(target="spark4.3", families=["maven"], repositories=["oss"])
+    assert [action["id"] for action in ops.build_actions(plan)] == [
+        "maven.oss.spark4.3"
+    ]
+    code, _, error = cli(plan=plan, apply=True)
+    assert code == 1, error
+    (command,) = cli.remote.queued
+    assert command[command.index("--id") + 1] == "17563"
+    assert command[command.index("--branch") + 1] == "refs/tags/v1.1.4-spark4.3"
+    assert command[command.index("--commit-id") + 1] == OSS_SHA
+    cli.remote.succeed(101, plan, "oss", ["maven"], target="spark4.3")
+    code, report, error = cli(plan=plan, apply=True)
+    assert code == 0, error
+    assert report["complete"]
+
+
 def test_maven_queue_has_exact_release_source_and_contract_parameters(cli):
     cli.remote.missing = {("oss", "maven"), ("internal", "maven")}
     plan = release_plan(families=["maven"], repositories=["oss"])
