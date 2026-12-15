@@ -25,7 +25,31 @@ def invalid_constant(_value):
     raise ValueError("non-finite JSON number")
 
 
+MAX_JSON_DEPTH = 1000
+_JSON_STRUCT_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[\[\]{}]')
+
+
+def _check_json_depth(text):
+    depth = 0
+    for match in _JSON_STRUCT_TOKEN.finditer(text):
+        token = match.group(0)
+        if token in ("[", "{"):
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting exceeds the supported depth")
+        elif token in ("]", "}"):
+            depth = max(0, depth - 1)
+
+
 def strict_json(value):
+    if isinstance(value, (bytes, bytearray)):
+        text = value.decode("utf-8", errors="surrogateescape")
+    elif isinstance(value, str):
+        text = value
+    else:
+        text = None
+    if text is not None:
+        _check_json_depth(text)
     try:
         return json.loads(
             value, object_pairs_hook=unique_object, parse_constant=invalid_constant

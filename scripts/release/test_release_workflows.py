@@ -219,7 +219,7 @@ def test_notebook_only_prs_run_release_checks_without_scala_builds_or_secrets():
     triggers = workflow.get("on", workflow.get(True))
     assert set(triggers) == {"pull_request", "workflow_dispatch"}
     assert triggers["pull_request"] == {
-        "branches": ["master", "spark3.5", "spark4.0", "spark4.1"],
+        "branches": ["master", "spark3.5", "spark4.0", "spark4.1", "spark4.3"],
         "paths": [
             "docs/**/*.ipynb",
             "scripts/release/**",

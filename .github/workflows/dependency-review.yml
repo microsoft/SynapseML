@@ -2,7 +2,7 @@ name: Dependency Review
 
 on:
   pull_request:
-    branches: [ "master", "spark3.5", "spark4.0", "spark4.1" ]
+    branches: [ "master", "spark3.5", "spark4.0", "spark4.1", "spark4.3" ]
 
 permissions:
   contents: read
