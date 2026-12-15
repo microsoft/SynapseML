@@ -59,10 +59,11 @@ def _check_json_depth(text):
 
 def strict_json(value):
     if isinstance(value, (bytes, bytearray)):
-        try:
-            text = value.decode(json.detect_encoding(value), "surrogatepass")
-        except UnicodeDecodeError:
+        if value.startswith(b"\xef\xbb\xbf"):
             text = None
+        else:
+            text = value.decode(json.detect_encoding(value), "surrogatepass")
+            value = text
     elif isinstance(value, str):
         text = value
     else:
