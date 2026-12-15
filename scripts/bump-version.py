@@ -46,9 +46,11 @@ SELF_ANCHORED = [
     "synapseml_2.12:{V}",
     "synapseml_2.13:{V}-spark4.0",
     "synapseml_2.13:{V}-spark4.1",
+    "synapseml_2.13:{V}-spark4.3",
     "synapseml-deep-learning_2.12:{V}",
     "synapseml-deep-learning_2.13:{V}-spark4.0",
     "synapseml-deep-learning_2.13:{V}-spark4.1",
+    "synapseml-deep-learning_2.13:{V}-spark4.3",
     "synapseml=={V}",
     "synapseml:{V}",
     "SynapseMLExamplesv{V}.dbc",
@@ -56,6 +58,7 @@ SELF_ANCHORED = [
     "SynapseML/tree/v{V}",
     "v{V}-spark4.0",
     "v{V}-spark4.1",
+    "v{V}-spark4.3",
     "SynapseML v{V}",
     "SynapseML {V}",
     "SYNAPSEML_VERSION={V}",
@@ -63,6 +66,8 @@ SELF_ANCHORED = [
     'SYNAPSEML_VERSION", "{V}"',
     'SYNAPSEML_VERSION="{V}-spark4.0"',
     'SYNAPSEML_VERSION", "{V}-spark4.0"',
+    'SYNAPSEML_VERSION="{V}-spark4.3"',
+    'SYNAPSEML_VERSION", "{V}-spark4.3"',
     "mmlspark/release:{V}",
     "/docs/{V}/",
     "version-{V}-blue",
@@ -78,6 +83,7 @@ LINE_ANCHORED = [
     ('% "{V}"', ["synapseml"]),
     ('% "{V}-spark4.0"', ["synapseml"]),
     ('% "{V}-spark4.1"', ["synapseml"]),
+    ('% "{V}-spark4.3"', ["synapseml"]),
     ("{V} version for", ["spark", "Spark"]),
     ("`{V}` tag", ["mmlspark"]),
 ]
@@ -98,6 +104,7 @@ FILE_ANCHORED = [
     ('rVersion = "{V}",', [VERIFY_R_CODEGEN]),
     ("{V}-python3.12-", ["pipeline.yaml"]),
     ("{V}-python3.13-", ["pipeline.yaml"]),
+    ("{V}-python3.15-", ["pipeline.yaml"]),
 ]
 
 # ── Denylists and allowlists ──────────────────────────────────────────────────

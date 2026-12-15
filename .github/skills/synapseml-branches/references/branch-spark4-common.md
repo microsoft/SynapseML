@@ -1,8 +1,8 @@
 # Shared Spark 4 branch context
 
-Read the matching [Spark 4.0](branch-spark4p0.md) or
-[Spark 4.1](branch-spark4p1.md) reference and the
-[live configuration sources](../SKILL.md#sources-of-truth).
+Read the matching [Spark 4.0](branch-spark4p0.md),
+[Spark 4.1](branch-spark4p1.md), or [Spark 4.3](branch-spark4p3.md) reference
+and the [live configuration sources](../SKILL.md#sources-of-truth).
 Keep validation results and integrated commit IDs in PR descriptions, not here.
 
 ## Sync decisions
