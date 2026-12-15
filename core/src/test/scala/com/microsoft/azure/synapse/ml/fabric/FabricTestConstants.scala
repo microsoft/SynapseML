@@ -16,8 +16,9 @@ import com.microsoft.azure.synapse.ml.build.BuildInfo
  * - INTEGRATION_WORKSPACE_PREFIX: Workspace name prefix
  * - INTEGRATION_CERTIFICATE: base64-encoded .pfx certificate for auth
  *
- * The workspace name includes a suffix derived from the build's Scala version:
- *   Scala 2.13 → workspace "{prefix} {username} spark4.0-scala2.13"
+ * The workspace name includes a suffix derived from the build's Spark/Scala version:
+ *   Spark 4.3 / Scala 2.13 → workspace "{prefix} {username} spark4.3-scala2.13"
+ *   Other Scala 2.13 → workspace "{prefix} {username} spark4.0-scala2.13"
  *   Scala 2.12 → workspace "{prefix} {username} spark3.5"
  *
  * A missing workspace is created on the first active capacity unless the run is a cleanup preview
@@ -53,8 +54,15 @@ object FabricTestConstants {
     throw new IllegalArgumentException("INTEGRATION_WORKSPACE_PREFIX environment variable must be set"))
 
   private val sparkVersionSuffix: String = {
+    val sparkMajorMinor = org.apache.spark.SPARK_VERSION.split('.').take(2).mkString(".")
     val scalaBinary = BuildInfo.scalaVersion.split('.').take(2).mkString(".")
-    if (scalaBinary == "2.13") "spark4.0-scala2.13" else "spark3.5"
+    if (sparkMajorMinor == "4.3") {
+      "spark4.3-scala2.13"
+    } else if (scalaBinary == "2.13") {
+      "spark4.0-scala2.13"
+    } else {
+      "spark3.5"
+    }
   }
 
   private def integrationWorkspaceName: String = s"$workspacePrefix $INTEGRATION_USERNAME $sparkVersionSuffix"

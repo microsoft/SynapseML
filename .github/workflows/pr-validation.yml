@@ -3,7 +3,7 @@ name: PR Validation
 on:
   workflow_dispatch:
   pull_request:
-    branches: [ "master", "spark3.5", "spark4.0", "spark4.1" ]
+    branches: [ "master", "spark3.5", "spark4.0", "spark4.1", "spark4.3" ]
     paths-ignore: [ "**.md", "docs/**", "website/**" ]
 
 env:
@@ -18,10 +18,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # black==22.3.0 calls asyncio.get_event_loop() without a running loop, which Python 3.14+ removed.
+      # Match pipeline.yaml's Style job on Python 3.11 for black formatting checks.
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: "3.11"
 
       - name: Check formatting with black
         run: |
@@ -38,7 +40,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Spark 4.1 requires Java 17; do not take master's JDK 11 when syncing.
+      # Spark 4.3 requires Java 17; do not take master's JDK 11 when syncing.
       - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:

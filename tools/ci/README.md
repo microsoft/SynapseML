@@ -84,7 +84,7 @@ sbt-running job is wired to the shared cache template + prewarm job.
 
 Master PRs no longer replay their patches onto Spark 4.1. The advisory
 `ReleaseBranchCompat` job and its prerequisite list have been removed.
-Pipeline triggers for pushes and PRs targeting `spark4.1` remain enabled.
+Pipeline triggers for pushes and PRs targeting `spark4.3` remain enabled.
 Validate port changes and resolved syncs on the actual port branch; a green
 master build does not prove port compatibility. The separate
 SynapseML-Internal compatibility check retains its existing gates.

@@ -4,21 +4,21 @@ channels:
   - default
 dependencies:
   # Core language/runtime
-  - python=3.13
-  - requests=2.32.5
-  - pip=25.2
+  - python=3.15
+  - requests=2.34.2
+  - pip>=25.2
   # Build / tooling
   - cmake<=3.27
   - openjdk=17
   # Note: R and heavy deep learning deps are intentionally omitted here to keep
   # the dev/test environment lighter and faster to build. The full environment
-  # (including R, torch, horovod, etc.) remains defined in environment.yml for CI.
+  # (including R, torch, etc.) remains defined in environment.yml for CI.
   - pip:
     # Core data / Spark stack
-    # PyArrow 18.0.0 provides wheels for Python 3.13 and satisfies mlflow 2.x constraint (pyarrow<19).
-    - pyarrow==18.0.0
-    - pyspark==4.1.1
-    - pandas==2.3.3
+    # Aligned with Fabric Spark 4.3 VHD (Python 3.15): pyarrow 26.0.1 and pandas 3.1.1 satisfy pyspark 4.3.0 and mlflow 3.x.
+    - pyarrow==26.0.1
+    - pyspark==4.3.0
+    - pandas==3.1.1
     - wheel
 
     # Docs and testing
@@ -40,11 +40,11 @@ dependencies:
     - azure-storage-blob
     - jupyter
     - twine
-    - mlflow==2.21.3
+    - mlflow==3.18.1
     - numpy
 
     # Lightweight extras commonly used in examples / tools
-    - onnxmltools==1.12.0
+    - onnxmltools==1.17.0
     - matplotlib
     - Pillow
     - langchain==1.3.14

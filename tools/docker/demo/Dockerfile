@@ -1,13 +1,14 @@
 FROM mcr.microsoft.com/mirror/docker/library/ubuntu:22.04@sha256:104ae83764a5119017b8e8d6218fa0832b09df65aae7d5a6de29a85d813da2fb
 
-ARG SYNAPSEML_VERSION=1.2.0-spark4.1
+ARG SYNAPSEML_VERSION=1.2.0-spark4.3
 ARG PYTHON_VERSION
+ARG TARGETARCH=amd64
 ARG DEBIAN_FRONTEND=noninteractive
 
-ENV SPARK_VERSION=4.1.1
+ENV SPARK_VERSION=4.3.0
 ENV HADOOP_VERSION=3
 ENV SYNAPSEML_VERSION=${SYNAPSEML_VERSION}
-ENV JAVA_HOME=/usr/lib/jvm/java-1.17.0-openjdk-amd64
+ENV JAVA_HOME=/usr/lib/jvm/java-1.17.0-openjdk-${TARGETARCH}
 
 # Install required packages
 RUN apt-get -qq update \
@@ -24,7 +25,7 @@ RUN apt-get -qq update \
     && rm -rf /var/lib/apt/lists/* /var/log/dpkg.log
 
 # Install the shared conda bootstrap before image-specific packages.
-RUN curl -sSL https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -o /tmp/miniconda.sh \
+RUN curl -sSL "https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-$(uname -m).sh" -o /tmp/miniconda.sh \
     && bash /tmp/miniconda.sh -bfp /usr/local \
     && rm -rf /tmp/miniconda.sh \
     && conda config --set auto_activate_base false \
@@ -49,20 +50,7 @@ RUN test -n "${PYTHON_VERSION}" \
     && pip install --no-cache-dir --upgrade "PyJWT>=2.12.0" \
     && conda clean --all --yes
 
-# Patch netty 4.1.96.Final (CVE-2023-44487, CVE-2024-29025, CVE-2025-24970, ...) to 4.1.118.Final.
-# Spark 3.5.x pins netty 4.1.96 upstream; we override in-place since 4.1.x is binary-compatible.
-ENV NETTY_VERSION=4.1.118.Final
-RUN cd /opt/spark/jars \
-    && rm -f netty-*-4.1.96.Final*.jar \
-    && for c in all buffer codec codec-http codec-http2 codec-socks common handler handler-proxy resolver transport transport-classes-epoll transport-classes-kqueue transport-native-unix-common; do \
-         curl -fsSLO "https://repo1.maven.org/maven2/io/netty/netty-${c}/${NETTY_VERSION}/netty-${c}-${NETTY_VERSION}.jar"; \
-       done \
-    && for cls in linux-x86_64 linux-aarch_64; do \
-         curl -fsSLO "https://repo1.maven.org/maven2/io/netty/netty-transport-native-epoll/${NETTY_VERSION}/netty-transport-native-epoll-${NETTY_VERSION}-${cls}.jar"; \
-       done \
-    && for cls in osx-x86_64 osx-aarch_64; do \
-         curl -fsSLO "https://repo1.maven.org/maven2/io/netty/netty-transport-native-kqueue/${NETTY_VERSION}/netty-transport-native-kqueue-${NETTY_VERSION}-${cls}.jar"; \
-       done
+# Spark 4.3.0 ships Netty 4.2.13.Final upstream (the Spark 3.5 Netty 4.1.96 -> 4.1.118 patch does not apply).
 
 ENV SPARK_HOME=/opt/spark
 ENV PYTHONPATH=${SPARK_HOME}/python/:${SPARK_HOME}/python/lib/py4j*

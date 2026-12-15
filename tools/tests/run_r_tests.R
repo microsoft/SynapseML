@@ -3,7 +3,7 @@ if (!require("sparklyr")) {
   library("sparklyr")
 }
 
-tar_path <- paste(getwd(), "/../../../../../../spark-4.1.1-bin-hadoop3.tgz", sep = "")
+tar_path <- paste(getwd(), "/../../../../../../spark-4.3.0-bin-hadoop3.tgz", sep = "")
 
 # If SPARK_HOME is already set (by CI pipeline), use it directly.
 # Otherwise, install the tarball via sparklyr and try to locate it.
@@ -12,11 +12,11 @@ if (!nzchar(Sys.getenv("SPARK_HOME", ""))) {
   if (file.exists(tar_path)) {
     spark_install_tar(tar_path)
   } else {
-    fallback_path <- "spark-4.1.1-bin-hadoop3.tgz"
+    fallback_path <- "spark-4.3.0-bin-hadoop3.tgz"
     if (file.exists(fallback_path)) {
       spark_install_tar(fallback_path)
     } else {
-      print("Warning: Spark 4.1.1 tarball not found. Skipping explicit installation.")
+      print("Warning: Spark 4.3.0 tarball not found. Skipping explicit installation.")
     }
   }
 }

@@ -3,21 +3,21 @@ channels:
   - conda-forge
   - default
 dependencies:
-  - python=3.13
-  # SynapseML-Internal uses 2.32.3; LangChain Community requires 2.32.5+.
-  - requests=2.32.5
-  - pip=25.2
+  - python=3.15
+  # Aligned with Fabric Spark 4.3 VHD (Synapse-Conda Spark43_fabric); satisfies LangChain Community (>=2.32.5).
+  - requests=2.34.2
+  - pip>=25.2
   - r-base=4.4
-  # 1.9.5 restores compatibility with dbplyr 2.6 while retaining Spark 4.1 support.
+  # 1.9.5 restores compatibility with dbplyr 2.6 while retaining Spark 4 support.
   - r-sparklyr=1.9.5
   - r-devtools=2.4.5
   - cmake<=3.27
   - openjdk=17
   - pip:
-    # PyArrow 18.0.0 provides wheels for Python 3.13 and satisfies mlflow 2.x constraint (pyarrow<19).
-    - pyarrow==18.0.0
-    - pyspark==4.1.1
-    - pandas==2.3.3
+    # Aligned with Fabric Spark 4.3 VHD (Python 3.15): pyarrow 26.0.1 and pandas 3.1.1 satisfy pyspark 4.3.0 and mlflow 3.x.
+    - pyarrow==26.0.1
+    - pyspark==4.3.0
+    - pandas==3.1.1
     - wheel
     - sphinx==7.4.7
     - sphinx_paramlinks==0.6.0
@@ -35,19 +35,22 @@ dependencies:
     - azure-storage-blob==12.19.1
     - jupyter==1.1.0
     - twine
-    - mlflow==2.21.3
+    # MLflow 3.x supports pandas 3.x and pyarrow 26.x required for Python 3.15 wheels.
+    - mlflow==3.18.1
     - protobuf>=4.25
-    # Intentionally unpinned: master pins numpy==1.26.4, which has no Python 3.13 wheels.
+    # Intentionally unpinned: master pins numpy==1.26.4, which has no Python 3.15 wheels.
     # Do not adopt master's pin when syncing.
     - numpy
     # CPU-only wheels avoid unused CUDA downloads in local/CI; DBR GPU notebooks use runtime-provided CUDA.
-    - "https://download.pytorch.org/whl/cpu/torch-2.9.1%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl#sha256=39b3dff6d8fba240ae0d1bede4ca11c2531ae3b47329206512d99e17907ff74b"
-    - "https://download.pytorch.org/whl/cpu/torchvision-0.24.1%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl#sha256=19eb1744686a992522bf9ab8bf4b3245c2202e93a39b1fe1fcb2b8d2ca982048"
-    # Horovod v0.28.1 with upstream GCC, C++17, and Python 3.13 fixes; includes PyTorch and Gloo.
-    - "https://mmlsparkbuildsynapse.blob.core.windows.net/synapse-extension/horovod/0.28.1/horovod-0.28.1-1-cp313-cp313-linux_x86_64.whl#sha256=7f0aac69b6f961b37357e53a4a983b3a4d921c77cbcbff05854f4201e0b38d53"
+    # Environment markers select the matching x86_64 or aarch64 (ARM64) wheel on Linux.
+    - "torch @ https://download.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp315-cp315-manylinux_2_28_x86_64.whl#sha256=3552930ba3d358d3ff0b6fee19cb296e199767443c0c86be2a715471036d9233 ; sys_platform == 'linux' and platform_machine == 'x86_64'"
+    - "torch @ https://download.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp315-cp315-manylinux_2_28_aarch64.whl#sha256=2cec97b29524b3352bb794321976da7cef2ecee171866499c5630c865396c0a2 ; sys_platform == 'linux' and platform_machine == 'aarch64'"
+    - "torchvision @ https://download.pytorch.org/whl/cpu/torchvision-0.29.2%2Bcpu-py3-none-manylinux_2_28_x86_64.whl#sha256=87631236a47be98ab21301e8cb4fc1cbb9325fe0aa7a022e18d2f894087b68c3 ; sys_platform == 'linux' and platform_machine == 'x86_64'"
+    - "torchvision @ https://download.pytorch.org/whl/cpu/torchvision-0.29.2%2Bcpu-py3-none-manylinux_2_28_aarch64.whl#sha256=0be2f85933012cb487f844c7483665191653ee8684da89d6d0e34fd63c3a0a88 ; sys_platform == 'linux' and platform_machine == 'aarch64'"
+    # Horovod 0.28.1 has no Python 3.15 wheel yet; synapse.ml.dl._horovod makes Horovod optional at runtime.
     - petastorm>=0.11.0
     - pytorch_lightning==2.4.0
-    - onnxmltools==1.12.0
+    - onnxmltools==1.17.0
     - matplotlib
     - Pillow
     - transformers==4.49.0

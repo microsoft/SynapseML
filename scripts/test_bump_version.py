@@ -349,6 +349,9 @@ class TestMustAnchor:
             f"ARG SYNAPSEML_VERSION={V}-spark4.1",
             f'export SYNAPSEML_VERSION="{V}-spark4.1"',
             f'os.getenv("SYNAPSEML_VERSION", "{V}-spark4.1")',
+            f"ARG SYNAPSEML_VERSION={V}-spark4.3",
+            f'export SYNAPSEML_VERSION="{V}-spark4.3"',
+            f'os.getenv("SYNAPSEML_VERSION", "{V}-spark4.3")',
         ],
     )
     def test_spark_port_version_defaults(self, line):

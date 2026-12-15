@@ -15,10 +15,10 @@ ThisBuild / version ~= { dynverVersion =>
 }
 
 
-val sparkVersion = "4.1.1"
+val sparkVersion = "4.3.0"
 name := "synapseml"
 ThisBuild / organization := "com.microsoft.azure"
-ThisBuild / scalaVersion := "2.13.17"
+ThisBuild / scalaVersion := "2.13.18"
 
 val scalaMajorVersion = 2.13
 

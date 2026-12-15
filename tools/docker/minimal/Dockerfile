@@ -1,13 +1,14 @@
 FROM mcr.microsoft.com/mirror/docker/library/ubuntu:22.04@sha256:104ae83764a5119017b8e8d6218fa0832b09df65aae7d5a6de29a85d813da2fb
 
-ARG SYNAPSEML_VERSION=1.2.0-spark4.1
+ARG SYNAPSEML_VERSION=1.2.0-spark4.3
 ARG PYTHON_VERSION
+ARG TARGETARCH=amd64
 ARG DEBIAN_FRONTEND=noninteractive
 
-ENV SPARK_VERSION=4.1.1
+ENV SPARK_VERSION=4.3.0
 ENV HADOOP_VERSION=3
 ENV SYNAPSEML_VERSION=${SYNAPSEML_VERSION}
-ENV JAVA_HOME=/usr/lib/jvm/java-1.17.0-openjdk-amd64
+ENV JAVA_HOME=/usr/lib/jvm/java-1.17.0-openjdk-${TARGETARCH}
 
 # Install required packages
 RUN apt-get -qq update \
@@ -24,7 +25,7 @@ RUN apt-get -qq update \
     && rm -rf /var/lib/apt/lists/* /var/log/dpkg.log
 
 # Install the shared conda bootstrap before image-specific packages.
-RUN curl -sSL https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -o /tmp/miniconda.sh \
+RUN curl -sSL "https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-$(uname -m).sh" -o /tmp/miniconda.sh \
     && bash /tmp/miniconda.sh -bfp /usr/local \
     && rm -rf /tmp/miniconda.sh \
     && conda config --set auto_activate_base false \

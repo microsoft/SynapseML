@@ -298,9 +298,9 @@ def test_pipeline_has_no_release_branch_replay():
 
 
 @pytest.mark.parametrize("event", ["trigger", "pr"])
-def test_direct_spark41_validation_remains_enabled(event):
+def test_direct_spark43_validation_remains_enabled(event):
     data = yaml.safe_load(_pipeline_text())
-    assert "spark4.1" in data[event]["branches"]["include"]
+    assert "spark4.3" in data[event]["branches"]["include"]
     jobs = {job["job"] for job in _jobs(data["jobs"])}
     assert {"BuildAndCacheSbt", "Style", "UnitTests", "PythonTests", "Release"} <= jobs
 
@@ -513,7 +513,7 @@ def test_fabric_e2e_cleans_stale_artifacts_before_running_tests():
     assert test_command in script
 
 
-def test_spark41_ci_uses_supported_runtime():
+def test_spark43_ci_uses_supported_runtime():
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
 
@@ -540,7 +540,7 @@ def test_spark41_ci_uses_supported_runtime():
         step for step in r_steps if step.get("displayName") == "Prepare for tests"
     )
     prepare_script = prepare["bash"]
-    assert "SPARK_VERSION=4.1.1" in prepare_script
+    assert "SPARK_VERSION=4.3.0" in prepare_script
     assert "tar xzf spark-${SPARK_VERSION}-bin-hadoop${HADOOP_VERSION}.tgz" in (
         prepare_script
     )
@@ -561,7 +561,7 @@ def test_spark41_ci_uses_supported_runtime():
         assert unsupported_option not in pipeline_text
 
 
-def test_spark41_isolation_forest_excludes_spark_runtime_dependencies():
+def test_spark43_isolation_forest_excludes_spark_runtime_dependencies():
     build = BUILD_SBT.read_text()
     dependency_start = build.index('"com.linkedin.isolation-forest"')
     dependency_end = build.index(").map", dependency_start)
@@ -580,10 +580,11 @@ def _pr_validation_branches():
     return triggers["pull_request"]["branches"]
 
 
-def test_github_pr_validation_supports_spark41():
+def test_github_pr_validation_supports_spark43():
     workflow = PR_VALIDATION.read_text()
-    assert "spark4.1" in _pr_validation_branches()
-    assert 'python-version: "3.13"' in workflow
+    assert "spark4.3" in _pr_validation_branches()
+    # black==22.3.0 requires Python <=3.13 (Python 3.14+ removed implicit asyncio.get_event_loop).
+    assert 'python-version: "3.11"' in workflow
     assert "Set up JDK 17" in workflow
     assert "java-version: 17" in workflow
     assert "--add-opens=java.prefs/java.util.prefs=ALL-UNNAMED" in workflow

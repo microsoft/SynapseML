@@ -15,9 +15,9 @@ docker build . --build-arg SYNAPSEML_VERSION=<YOUR-VERSION-HERE> --build-arg PYT
 
 eg.
 
-For building image with SynapseML version 1.2.0-spark4.1, run:
+For building image with SynapseML version 1.2.0-spark4.3, run:
 ```
-docker build . --build-arg SYNAPSEML_VERSION=1.2.0-spark4.1 --build-arg PYTHON_VERSION=$(bash tools/ci/get_python_version.sh) -f tools/docker/demo/Dockerfile -t synapseml:1.2.0-spark4.1
+docker build . --build-arg SYNAPSEML_VERSION=1.2.0-spark4.3 --build-arg PYTHON_VERSION=$(bash tools/ci/get_python_version.sh) -f tools/docker/demo/Dockerfile -t synapseml:1.2.0-spark4.3
 ```
 
 # Run the image
