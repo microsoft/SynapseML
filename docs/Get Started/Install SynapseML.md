@@ -15,18 +15,20 @@ using a `_2.12` artifact with Spark 4 can cause errors such as
 `LightGBMClassifier does not exist in the JVM`.
 
 Choose one complete published build from the Spark runtime. `master` is the
-canonical Spark 3.5 development line; Spark 4.0 and Spark 4.1 are maintained on
-their corresponding branches.
+canonical Spark 3.5 development line; Spark 4.0, Spark 4.1, and Spark 4.3 are
+maintained on their corresponding branches.
 
 | Code line | Spark runtime | Scala | Python baseline | Release tag | Python package | Maven coordinate |
 | --- | --- | --- | --- | --- | --- | --- |
 | [`master`](https://github.com/microsoft/SynapseML/tree/master) | Spark 3.5.x | 2.12 | Python 3.11 | [`v1.2.0`](https://github.com/microsoft/SynapseML/tree/v1.2.0) | `synapseml==1.2.0` | `com.microsoft.azure:synapseml_2.12:1.2.0` |
 | [`spark4.0`](https://github.com/microsoft/SynapseML/tree/spark4.0) | Spark 4.0.1+ (`<4.1`) | 2.13 | Python 3.12 | [`v1.1.3-spark4.0`](https://github.com/microsoft/SynapseML/tree/v1.1.3-spark4.0) | `synapseml==1.1.3` | `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0` |
 | [`spark4.1`](https://github.com/microsoft/SynapseML/tree/spark4.1) | Spark 4.1.x | 2.13 | Python 3.13 | [`v1.2.0-spark4.1`](https://github.com/microsoft/SynapseML/tree/v1.2.0-spark4.1) | `synapseml==1.2.0` | `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1` |
+| [`spark4.3`](https://github.com/microsoft/SynapseML/tree/spark4.3) | Spark 4.3.x | 2.13 | Python 3.15 | [`v1.2.0-spark4.3`](https://github.com/microsoft/SynapseML/tree/v1.2.0-spark4.3) | `synapseml==1.2.0` | `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.3` |
 
 New releases update the `master` and `spark4.1` builds by default. Maintainers
 may also release Spark 4.0; its examples retain the last published version
-until then.
+until then. Spark 4.3 is released separately from the `spark4.3` branch after
+the default release.
 
 Always add the SynapseML repository:
 
@@ -57,7 +59,7 @@ that are new on `master`, [build the matching wheel from source](../Reference/De
 ## Microsoft Fabric
 
 SynapseML is already installed in Microsoft Fabric notebooks. The following
-copy-ready override targets a Spark 4.1 / Scala 2.13 runtime:
+copy-ready override targets a Spark 4.3 / Scala 2.13 runtime:
 
 
 ```bash
@@ -65,7 +67,7 @@ copy-ready override targets a Spark 4.1 / Scala 2.13 runtime:
 {
   "name": "synapseml",
   "conf": {
-      "spark.jars.packages": "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1",
+      "spark.jars.packages": "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.3",
       "spark.jars.repositories": "https://mmlspark.blob.core.windows.net/maven",
       "spark.jars.excludes": "org.scala-lang:scala-reflect,org.apache.spark:spark-tags_2.13,org.scalactic:scalactic_2.13,org.scalatest:scalatest_2.13,com.fasterxml.jackson.core:jackson-databind",
       "spark.yarn.user.classpath.first": "true",
@@ -99,6 +101,12 @@ To try out SynapseML on a Python (or Conda) installation, you can get Spark
 installed via pip. Choose exactly one complete runtime variant below, then
 start Spark with that variant's JVM artifact.
 
+**Spark 4.3 / Python 3.15**
+
+```bash
+python -m pip install "synapseml==1.2.0" "pyspark>=4.3,<4.4"
+```
+
 **Spark 4.1 / Python 3.13**
 
 ```bash
@@ -125,8 +133,10 @@ the editor is using the same Python environment where SynapseML is installed.
 ```python
 from pyspark.sql import SparkSession
 
-# Spark 4.1. Select the coordinate matching the PySpark command used above.
-synapseml_coordinate = "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1"
+# Spark 4.3. Select the coordinate matching the PySpark command used above.
+synapseml_coordinate = "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.3"
+# Spark 4.1:
+# synapseml_coordinate = "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1"
 # Spark 4.0:
 # synapseml_coordinate = "com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0"
 # Spark 3.5:
@@ -148,6 +158,14 @@ import synapse.ml
 
 If you're building a Spark application in Scala, add the following lines to
 your `build.sbt`. Choose the dependency matching your Spark runtime.
+
+**Spark 4.3**
+
+```scala
+resolvers += "SynapseML" at "https://mmlspark.blob.core.windows.net/maven"
+libraryDependencies +=
+  "com.microsoft.azure" % "synapseml_2.13" % "1.2.0-spark4.3"
+```
 
 **Spark 4.1**
 
@@ -177,6 +195,12 @@ libraryDependencies +=
 
 SynapseML can be conveniently installed on existing Spark clusters via the
 `--packages` option. Each example below is independently copyable.
+
+```bash
+# Spark 4.3
+pyspark --repositories "https://mmlspark.blob.core.windows.net/maven" \
+  --packages "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.3"
+```
 
 ```bash
 # Spark 4.1
@@ -247,6 +271,8 @@ in your workspace.
 
 Use one of these exact Maven coordinates:
 
+- Spark 4.3 / Scala 2.13:
+  `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.3`
 - Spark 4.1 / Scala 2.13:
   `com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1`
 - Spark 4.0 / Scala 2.13:
@@ -262,6 +288,7 @@ Import the example notebooks from the release tag matching your runtime:
 - [Spark 3.5 notebooks](https://github.com/microsoft/SynapseML/tree/v1.2.0/docs)
 - [Spark 4.0 notebooks](https://github.com/microsoft/SynapseML/tree/v1.1.3-spark4.0/docs)
 - [Spark 4.1 notebooks](https://github.com/microsoft/SynapseML/tree/v1.2.0-spark4.1/docs)
+- [Spark 4.3 notebooks](https://github.com/microsoft/SynapseML/tree/v1.2.0-spark4.3/docs)
 
 New automated releases include runtime-matched Databricks archives linked in
 their release notes. You can also download individual `.ipynb` files from the

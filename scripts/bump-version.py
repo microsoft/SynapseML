@@ -101,6 +101,13 @@ FILE_ANCHORED = [
             "website/docs/Explore Algorithms/Deep Learning/ONNX.md",
         ],
     ),
+    (
+        "<version>{V}-spark4.3</version>",
+        [
+            "docs/Explore Algorithms/Deep Learning/ONNX.md",
+            "website/docs/Explore Algorithms/Deep Learning/ONNX.md",
+        ],
+    ),
     ('pythonizedVersion = "{V}",', [VERIFY_R_CODEGEN]),
     ('rVersion = "{V}",', [VERIFY_R_CODEGEN]),
     ("{V}-python3.12-", ["pipeline.yaml"]),

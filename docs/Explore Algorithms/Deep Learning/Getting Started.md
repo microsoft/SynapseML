@@ -39,6 +39,12 @@ Spark 4.1 / Python 3.13:
 python -m pip install "synapseml==1.2.0" "pyspark>=4.1,<4.2"
 ```
 
+Spark 4.3 / Python 3.15:
+
+```powershell
+python -m pip install "synapseml==1.2.0" "pyspark>=4.3,<4.4"
+```
+
 The Python wheel supplies wrappers but does not install the JVM package. The
 Maven example below targets Spark 3.5 / Scala 2.12:
 
@@ -49,7 +55,8 @@ Repository: https://mmlspark.blob.core.windows.net/maven
 
 For Spark 4.0 use
 `com.microsoft.azure:synapseml_2.13:1.1.3-spark4.0`; for Spark 4.1 use
-`com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1`. See the
+`com.microsoft.azure:synapseml_2.13:1.2.0-spark4.1`; for Spark 4.3 use
+`com.microsoft.azure:synapseml_2.13:1.2.0-spark4.3`. See the
 [installation guide](../../Get%20Started/Install%20SynapseML.md) for complete
 copy-ready commands.
 The historical Databricks 10.4.x runtime named above is an older Spark line; do
