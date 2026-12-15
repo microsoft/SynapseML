@@ -967,7 +967,7 @@ def _publish_flag(repository, target, family):
     return f"build_{repo}_{family}_{suffix}"
 
 
-def _operation(plan, action, families):
+def _operation(plan, action, families, legacy_oss_maven_variables=False):
     matrix.require_execution_plan(plan)
     families = [family for family in FAMILY_ORDER if family in families]
     allowed = {"maven"} if action["kind"] == "maven" else {"pip", "upack"}
@@ -1010,10 +1010,13 @@ def _operation(plan, action, families):
             "release_plan_base64": payload,
             "release_plan_id": plan.plan_id,
         }
-        variables = {
-            "SYNAPSEML_RELEASE_PLAN_ID": plan.plan_id,
-            "SYNAPSEML_RELEASE_COMMIT": action["source_commit"],
-        }
+        if legacy_oss_maven_variables:
+            variables = {
+                "SYNAPSEML_RELEASE_PLAN_ID": plan.plan_id,
+                "SYNAPSEML_RELEASE_COMMIT": action["source_commit"],
+            }
+        # No queue-time variables on new runs: Azure makes them read-only, and
+        # every release job sets SYNAPSEML_RELEASE_* via `release_guard.py maven`.
     else:
         parameters = {
             "release_publish": True,
@@ -1063,6 +1066,18 @@ def _operation(plan, action, families):
         "variables": variables,
         "command": command,
     }
+
+
+def _accepted_operation(plan, action, families, recorded):
+    """Return the exact current or legacy OSS Maven operation matching ``recorded``."""
+    current = _operation(plan, action, families)
+    if recorded == current:
+        return current
+    if action["kind"] == "maven" and action["repository"] == "oss":
+        legacy = _operation(plan, action, families, legacy_oss_maven_variables=True)
+        if recorded == legacy:
+            return legacy
+    return None
 
 
 def build_actions(plan):
@@ -1215,7 +1230,8 @@ def _validate_state(data, plan):
         "attempts",
     }
     operation_builds = {}
-    for action, blueprint in zip(actions, expected["actions"]):
+    migrated_commands = []
+    for index, (action, blueprint) in enumerate(zip(actions, expected["actions"])):
         if (
             not isinstance(action, dict)
             or set(action) != set(blueprint)
@@ -1234,7 +1250,8 @@ def _validate_state(data, plan):
                 not isinstance(operation, dict)
                 or not isinstance(operation.get("families"), list)
                 or action["family"] not in operation["families"]
-                or operation != _operation(plan, action, operation["families"])
+                or _accepted_operation(plan, action, operation["families"], operation)
+                is None
                 or action["command"] != operation["command"]
             ):
                 raise ReleaseError(
@@ -1246,15 +1263,33 @@ def _validate_state(data, plan):
                 raise ReleaseError(
                     "Release state has conflicting run IDs for one submission"
                 )
-        elif (
-            action["command"] != blueprint["command"]
-            or action["intent_at"] is not None
-            or action["build_id"] is not None
-            or action["receipt"] is not None
-            or action["outcome"] is not None
-            or action["status"] not in {"planned", "existing"}
-        ):
-            raise ReleaseError("Release state has an outcome without submission intent")
+        else:
+            command_ok = action["command"] == blueprint["command"]
+            if (
+                not command_ok
+                and action["kind"] == "maven"
+                and action["repository"] == "oss"
+                and action["command"]
+                == _operation(
+                    plan,
+                    action,
+                    [action["family"]],
+                    legacy_oss_maven_variables=True,
+                )["command"]
+            ):
+                command_ok = True
+                migrated_commands.append(index)
+            if (
+                not command_ok
+                or action["intent_at"] is not None
+                or action["build_id"] is not None
+                or action["receipt"] is not None
+                or action["outcome"] is not None
+                or action["status"] not in {"planned", "existing"}
+            ):
+                raise ReleaseError(
+                    "Release state has an outcome without submission intent"
+                )
         if action["build_id"] is not None and not _positive_id(action["build_id"]):
             raise ReleaseError("Release state has an invalid Azure build ID")
         if (
@@ -1360,14 +1395,17 @@ def _validate_state(data, plan):
                 raise ReleaseError(
                     "Release state lost part of a shared publisher submission"
                 )
-    if legacy:
-        data = copy.deepcopy(data)
-        data["schema_version"] = STATE_VERSION
-        for action in data["actions"]:
-            action["attempts"] = []
-        data["state_id"] = _digest(data, "state_id")
-    else:
+    if not legacy:
         _validate_attempts(plan, data)
+    if legacy or migrated_commands:
+        data = copy.deepcopy(data)
+        if legacy:
+            data["schema_version"] = STATE_VERSION
+            for action in data["actions"]:
+                action["attempts"] = []
+        for index in migrated_commands:
+            data["actions"][index]["command"] = expected["actions"][index]["command"]
+        data["state_id"] = _digest(data, "state_id")
     return data
 
 
@@ -3458,8 +3496,10 @@ def validate_producer_evidence(plan, report):
             for action in actions
         ):
             raise ReleaseError("Producer evidence groups unrelated operations")
-        operation = _operation(plan, first, [action["family"] for action in actions])
-        if run["operation"] != operation:
+        operation = _accepted_operation(
+            plan, first, [action["family"] for action in actions], run["operation"]
+        )
+        if operation is None:
             raise ReleaseError(
                 "Producer request differs from its approved action subset"
             )
