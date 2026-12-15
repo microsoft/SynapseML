@@ -33,7 +33,10 @@ Treat non-version-specific fixes as candidates for master, Spark 4.0, and Spark 
   runs on DBR `19.x-gpu-ml-scala2.13` (`Python 3.12`, `torch 2.12.0+cu130`,
   `CUDA 13.0`, `NCCL 2.29`) and the two Fine-tune quickstart notebooks pin the
   DBR 19 wheel `horovod-0.28.1-2-cp312-cp312-linux_x86_64.whl` (distinct from
-  `spark4.1`'s `-1-` DBR 18 wheel).
+  `spark4.1`'s `-1-` DBR 18 wheel) and import `torch` in the driver before
+  calling `horovod.common.util.{extension_available,gloo_built,nccl_built}` so
+  DBR 19's `torch.distributed` post-import hook does not run inside a forked
+  child process.
 - `build.sbt` keeps `-Dspark.buffer.pageSize=1m` in `Test / javaOptions` so
   Spark 4.3's `LongToUnsafeRowMap` does not allocate 64 MiB pages under the
   3g test heap.
