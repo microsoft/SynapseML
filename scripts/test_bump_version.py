@@ -318,9 +318,11 @@ class TestMustAnchor:
         [
             f"com.microsoft.azure:synapseml_2.13:{V}-spark4.0",
             f"com.microsoft.azure:synapseml_2.13:{V}-spark4.1",
+            f"com.microsoft.azure:synapseml_2.13:{V}-spark4.3",
             f"com.microsoft.azure:synapseml-deep-learning_2.12:{V}",
             f"com.microsoft.azure:synapseml-deep-learning_2.13:{V}-spark4.0",
             f"com.microsoft.azure:synapseml-deep-learning_2.13:{V}-spark4.1",
+            f"com.microsoft.azure:synapseml-deep-learning_2.13:{V}-spark4.3",
         ],
     )
     def test_runtime_specific_maven_coords(self, coordinate):
@@ -349,6 +351,9 @@ class TestMustAnchor:
             f"ARG SYNAPSEML_VERSION={V}-spark4.1",
             f'export SYNAPSEML_VERSION="{V}-spark4.1"',
             f'os.getenv("SYNAPSEML_VERSION", "{V}-spark4.1")',
+            f"ARG SYNAPSEML_VERSION={V}-spark4.3",
+            f'export SYNAPSEML_VERSION="{V}-spark4.3"',
+            f'os.getenv("SYNAPSEML_VERSION", "{V}-spark4.3")',
         ],
     )
     def test_spark_port_version_defaults(self, line):
