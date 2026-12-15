@@ -314,9 +314,11 @@ class TestMustAnchor:
         [
             f"com.microsoft.azure:synapseml_2.13:{V}-spark4.0",
             f"com.microsoft.azure:synapseml_2.13:{V}-spark4.1",
+            f"com.microsoft.azure:synapseml_2.13:{V}-spark4.3",
             f"com.microsoft.azure:synapseml-deep-learning_2.12:{V}",
             f"com.microsoft.azure:synapseml-deep-learning_2.13:{V}-spark4.0",
             f"com.microsoft.azure:synapseml-deep-learning_2.13:{V}-spark4.1",
+            f"com.microsoft.azure:synapseml-deep-learning_2.13:{V}-spark4.3",
         ],
     )
     def test_runtime_specific_maven_coords(self, coordinate):
@@ -337,6 +339,18 @@ class TestMustAnchor:
 
     def test_python_getenv(self):
         r = _analyze(f'os.getenv("SYNAPSEML_VERSION", "{V}")')
+        assert r.matches and not r.unanchored
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            f"ARG SYNAPSEML_VERSION={V}-spark4.3",
+            f'export SYNAPSEML_VERSION="{V}-spark4.3"',
+            f'os.getenv("SYNAPSEML_VERSION", "{V}-spark4.3")',
+        ],
+    )
+    def test_spark_port_version_defaults(self, line):
+        r = _analyze(line)
         assert r.matches and not r.unanchored
 
     def test_docker_image(self):
@@ -395,7 +409,7 @@ class TestMustAnchor:
         r = _analyze(f'"com.microsoft.azure" % "synapseml_2.12" % "{V}"')
         assert r.matches and not r.unanchored
 
-    @pytest.mark.parametrize("port", ["spark4.0", "spark4.1"])
+    @pytest.mark.parametrize("port", ["spark4.0", "spark4.1", "spark4.3"])
     def test_sbt_spark_port_line_anchored(self, port):
         r = _analyze(f'"com.microsoft.azure" % "synapseml_2.13" % "{V}-{port}"')
         assert r.matches and not r.unanchored
@@ -451,7 +465,7 @@ class TestMustAnchor:
         )
         assert r.matches and not r.unanchored
 
-    @pytest.mark.parametrize("python_version", ["3.12", "3.13"])
+    @pytest.mark.parametrize("python_version", ["3.12", "3.13", "3.15"])
     def test_pipeline_snapshot_file_anchored_version(self, python_version):
         r = _analyze(
             f"{V}-python{python_version}-102-bfba9c82-SNAPSHOT",
