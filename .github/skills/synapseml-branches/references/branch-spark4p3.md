@@ -29,7 +29,17 @@ Treat non-version-specific fixes as candidates for master, Spark 4.0, and Spark 
   deliberate unpinned NumPy policy rather than importing master's pin.
 - Horovod `0.28.1` has no Python 3.15 wheel yet. Keep `environment.yml` free of
   the `cp313` Horovod wheel and rely on `synapse.ml.dl._horovod` optional
-  imports/stubs until a Python 3.15 wheel is published.
+  imports/stubs until a Python 3.15 wheel is published. Databricks GPU E2E
+  runs on DBR `19.x-gpu-ml-scala2.13` (`Python 3.12`, `torch 2.12.0+cu130`,
+  `CUDA 13.0`, `NCCL 2.29`) and the two Fine-tune quickstart notebooks pin the
+  DBR 19 wheel `horovod-0.28.1-2-cp312-cp312-linux_x86_64.whl` (distinct from
+  `spark4.1`'s `-1-` DBR 18 wheel).
+- `build.sbt` keeps `-Dspark.buffer.pageSize=1m` in `Test / javaOptions` so
+  Spark 4.3's `LongToUnsafeRowMap` does not allocate 64 MiB pages under the
+  3g test heap.
+- `DatabricksUtilities.scala` removes `protobuf==5.29.4` on DBR 19 (incompatible
+  with DBR 19's bundled gRPC/protobuf Python REPL) while retaining
+  `pytorch-lightning==1.5.0`.
 - `black==22.3.0` requires Python `<=3.13` because Python 3.14+ removed
   implicit `asyncio.get_event_loop()` creation; CI formatting jobs
   (`pipeline.yaml` `Style` and `.github/workflows/pr-validation.yml`) run
