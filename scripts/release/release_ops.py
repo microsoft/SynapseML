@@ -961,9 +961,7 @@ def _publish_flag(repository, target, family):
     if family == "pip":
         suffix = "py" + target.python.replace(".", "")
     else:
-        suffix = {"master": "default", "spark4.0": "spark4", "spark4.1": "spark41"}[
-            target.key
-        ]
+        suffix = matrix.PUBLISHER_SUFFIXES[target.key]["upack"]
     return f"build_{repo}_{family}_{suffix}"
 
 

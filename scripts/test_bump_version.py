@@ -128,6 +128,7 @@ def test_repeated_default_release_bumps_keep_optional_runtime_installations(
             guide = (tmp_path / name).read_text(encoding="utf-8")
             assert f"synapseml_2.12:{version}" in guide
             assert f"synapseml_2.13:{version}-spark4.1" in guide
+            assert f"synapseml_2.13:{version}-spark4.3" in guide
             assert f"synapseml_2.13:{optional}-spark4.0" in guide
             assert f"/tree/v{optional}-spark4.0/docs" in guide
             assert (f"synapseml_2.13:{version}-spark4.0" in guide) is (
@@ -135,15 +136,19 @@ def test_repeated_default_release_bumps_keep_optional_runtime_installations(
             )
             assert f'"synapseml=={optional}" "pyspark>=4.0.1,<4.1"' in guide
             assert f'"synapseml=={version}" "pyspark>=4.1,<4.2"' in guide
+            assert f'"synapseml=={version}" "pyspark>=4.3,<4.4"' in guide
+            assert f"/tree/v{version}-spark4.3/docs" in guide
         for name in files[4:]:
             guide = (tmp_path / name).read_text(encoding="utf-8")
             assert f"{optional}-spark4.0" in guide
             assert f"{version}-spark4.1" in guide
+            assert f"{version}-spark4.3" in guide
         deep_learning = (tmp_path / files[4]).read_text(encoding="utf-8")
         for wheel_version, pyspark_spec in (
             (version, ">=3.5,<3.6"),
             (optional, ">=4.0.1,<4.1"),
             (version, ">=4.1,<4.2"),
+            (version, ">=4.3,<4.4"),
         ):
             assert (
                 f'python -m pip install "synapseml=={wheel_version}" '
@@ -318,9 +323,11 @@ class TestMustAnchor:
         [
             f"com.microsoft.azure:synapseml_2.13:{V}-spark4.0",
             f"com.microsoft.azure:synapseml_2.13:{V}-spark4.1",
+            f"com.microsoft.azure:synapseml_2.13:{V}-spark4.3",
             f"com.microsoft.azure:synapseml-deep-learning_2.12:{V}",
             f"com.microsoft.azure:synapseml-deep-learning_2.13:{V}-spark4.0",
             f"com.microsoft.azure:synapseml-deep-learning_2.13:{V}-spark4.1",
+            f"com.microsoft.azure:synapseml-deep-learning_2.13:{V}-spark4.3",
         ],
     )
     def test_runtime_specific_maven_coords(self, coordinate):
@@ -414,7 +421,7 @@ class TestMustAnchor:
         r = _analyze(f'"com.microsoft.azure" % "synapseml_2.12" % "{V}"')
         assert r.matches and not r.unanchored
 
-    @pytest.mark.parametrize("port", ["spark4.0", "spark4.1"])
+    @pytest.mark.parametrize("port", ["spark4.0", "spark4.1", "spark4.3"])
     def test_sbt_spark_port_line_anchored(self, port):
         r = _analyze(f'"com.microsoft.azure" % "synapseml_2.13" % "{V}-{port}"')
         assert r.matches and not r.unanchored
@@ -445,9 +452,10 @@ class TestMustAnchor:
             "website/docs/Explore Algorithms/Deep Learning/ONNX.md",
         ],
     )
-    def test_onnx_maven_file_anchored_version(self, rel):
+    @pytest.mark.parametrize("port", ["spark4.1", "spark4.3"])
+    def test_onnx_maven_file_anchored_version(self, rel, port):
         r = _analyze(
-            f"<version>{V}-spark4.1</version>",
+            f"<version>{V}-{port}</version>",
             rel=rel,
         )
         assert r.matches and not r.unanchored
