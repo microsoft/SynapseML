@@ -13,7 +13,14 @@ import pytest
 from test_release_config import private_profile  # noqa: F401
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from release_matrix import build_plan, parse_iterations, render_text  # noqa: E402
+from release_matrix import (  # noqa: E402
+    build_plan,
+    load_plan,
+    parse_iterations,
+    plan_digest,
+    plan_to_dict,
+    render_text,
+)
 
 
 def _by_key(plan):
@@ -440,12 +447,10 @@ APPROVED_THREE_TARGET_PLAN = {
 def test_new_targets_keep_an_approved_three_target_plan_valid():
     import copy
 
-    import release_matrix as matrix
-
     data = copy.deepcopy(APPROVED_THREE_TARGET_PLAN)
-    plan = matrix.load_plan(data, require_bound=True)
-    assert matrix.plan_digest(data) == data["plan_id"] == plan.plan_id
-    assert matrix.plan_to_dict(plan) == APPROVED_THREE_TARGET_PLAN
+    plan = load_plan(data, require_bound=True)
+    assert plan_digest(data) == data["plan_id"] == plan.plan_id
+    assert plan_to_dict(plan) == APPROVED_THREE_TARGET_PLAN
     regenerated = build_plan(
         "1.2.0",
         target_keys=["master", "spark4.0", "spark4.1"],
@@ -455,8 +460,6 @@ def test_new_targets_keep_an_approved_three_target_plan_valid():
 
 
 def test_spark43_is_a_public_only_follow_on_target():
-    import release_matrix as matrix
-
     commit = "c" * 40
     plan = build_plan(
         "1.2.0", target_keys=["spark4.3"], oss_commits={"spark4.3": commit}
@@ -472,8 +475,8 @@ def test_spark43_is_a_public_only_follow_on_target():
     assert target.oss_maven_tag == "v1.2.0-spark4.3"
     assert target.oss_tags == ["v1.2.0-spark4.3", "v1.2.0-python3.15"]
     assert target.oss_commit == commit
-    data = matrix.plan_to_dict(plan)
-    assert matrix.load_plan(data, require_bound=True).plan_id == plan.plan_id
+    data = plan_to_dict(plan)
+    assert load_plan(data, require_bound=True).plan_id == plan.plan_id
     assert "com.microsoft.azure:synapseml_2.13:1.2.0-spark4.3" in render_text(plan)
     assert [t.key for t in build_plan("1.2.0").targets] == ["master", "spark4.1"]
 

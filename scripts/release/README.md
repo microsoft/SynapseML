@@ -411,6 +411,7 @@ Create local `v1.2.0-spark4.3` and `v1.2.0-python3.15` tags on the reviewed
 `spark4.3` commit, push them with `release_guard.py push-tags`, then:
 
 ```bash
+mkdir -p ../release-runs/v1.2.0/oss-spark4.3
 python scripts/release/release_matrix.py \
   --version 1.2.0 --repositories oss --families maven --targets spark4.3 \
   --oss-commit "spark4.3=$SPARK43_SHA" \
