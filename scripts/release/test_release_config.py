@@ -187,6 +187,23 @@ def test_strict_json_unterminated_escaped_string_rejects_promptly():
         config.strict_json(raw)
 
 
+def test_strict_json_depth_guard_runs_before_parser(monkeypatch):
+    monkeypatch.setattr(config, "MAX_JSON_DEPTH", 3)
+    calls = []
+    real_loads = json.loads
+
+    def spy_loads(*args, **kwargs):
+        calls.append(args[0])
+        return real_loads(*args, **kwargs)
+
+    monkeypatch.setattr(config.json, "loads", spy_loads)
+    assert config.strict_json("[[[0]]]") == [[[0]]]
+    assert calls == ["[[[0]]]"]
+    with pytest.raises(ValueError, match="JSON nesting"):
+        config.strict_json("[[[[0]]]]")
+    assert calls == ["[[[0]]]"]
+
+
 @pytest.mark.parametrize("python_scanner", [False, True], ids=["default", "python"])
 def test_external_profile_nested_json_is_a_controlled_refusal(
     private_profile, monkeypatch, python_scanner

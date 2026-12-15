@@ -55,10 +55,8 @@ Treat non-version-specific fixes as candidates for master, Spark 4.0, and Spark 
   - `project/OnnxRuntimeDependency.scala` pins `onnxruntime:1.17.3`, which
     bundles `linux-aarch64` natives.
   - Maven Central `lightgbmlib:3.3.510`, `vw-jni:9.3.0`, and `opencv:3.2.0-1`
-    remain x86-64-only (tracked in ADO `5855382`; actionable ARM64 diagnostics
-    land on `master` via `microsoft/SynapseML#2858` and flow here by merging
-    `master`). On Azure Linux 4 (`glibc 2.41+`), `BBC-VHD` clears OpenCV's
-    legacy `GNU_STACK` execstack bit in
+    remain x86-64-only. On Azure Linux 4 (`glibc 2.41+`), `BBC-VHD` clears
+    OpenCV's legacy `GNU_STACK` execstack bit in
     `Components/MMLSpark/spark43/clear-opencv-execstack.py`.
 - Petastorm's local and worker-side compatibility paths are shared Spark 4
   requirements, not an interpreter-specific workaround.
