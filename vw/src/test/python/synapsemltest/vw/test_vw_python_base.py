@@ -9,6 +9,13 @@
 
 import unittest
 
+# Initialize Spark explicitly so this file also runs standalone (in the full
+# suite collection it is masked by neighboring modules such as test_vw.py
+# calling init_spark() at import time; review comment on PR #2981).
+from synapse.ml.core.init_spark import *
+
+spark = init_spark()
+
 from synapse.ml.vw.VowpalWabbitPythonBase import VowpalWabbitPythonBase
 
 # All public estimators that must resolve setInitialModel from their generated base class.
