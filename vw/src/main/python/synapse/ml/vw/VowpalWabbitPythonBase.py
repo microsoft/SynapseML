@@ -19,11 +19,11 @@ def to_java_params(sc, model, pyParamMap):
 
 
 class VowpalWabbitPythonBase:
-    def setInitialModel(self, model):
-        """
-        Initialize the estimator with a previously trained model.
-        """
-        self._java_obj.setInitialModel(model._java_obj.getModel())
+    # Note: setInitialModel() is intentionally not defined here. Every public VW estimator
+    # inherits the generated setter (which takes the model bytes, keeps the Python and JVM
+    # params in sync and returns the estimator) before this class in the MRO. The previous
+    # hand-written override was unreachable through the public estimators, returned None and
+    # documented a trained model instead of bytes. See microsoft/SynapseML#2922.
 
     def parallelFit(self, dataset, param_maps):
         sc = SparkContext._active_spark_context
