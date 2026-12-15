@@ -58,11 +58,11 @@ def legacy_document(combined=False):
     data = asdict(
         matrix.build_plan(
             "1.2.0",
-            target_keys=[target.key for target in matrix.TARGETS],
+            target_keys=list(matrix.PUBLISHER_SUFFIXES),
             repositories=["oss", "internal"],
             families=["maven"],
-            oss_commits={target.key: SHA for target in matrix.TARGETS},
-            internal_commits={target.key: "b" * 40 for target in matrix.TARGETS},
+            oss_commits={key: SHA for key in matrix.PUBLISHER_SUFFIXES},
+            internal_commits={key: "b" * 40 for key in matrix.PUBLISHER_SUFFIXES},
         )
     )
     del data["private_profile"]
@@ -186,11 +186,11 @@ def test_public_object_cannot_silently_discard_private_mutation(change):
 def test_combined_document_is_rejected_by_public_maven_guard():
     plan = matrix.build_plan(
         "1.2.0",
-        target_keys=[target.key for target in matrix.TARGETS],
+        target_keys=list(matrix.PUBLISHER_SUFFIXES),
         repositories=["oss", "internal"],
         families=["maven"],
-        oss_commits={target.key: SHA for target in matrix.TARGETS},
-        internal_commits={target.key: "b" * 40 for target in matrix.TARGETS},
+        oss_commits={key: SHA for key in matrix.PUBLISHER_SUFFIXES},
+        internal_commits={key: "b" * 40 for key in matrix.PUBLISHER_SUFFIXES},
     )
     with pytest.raises(ValueError, match="public|regenerat"):
         guard.maven_plan(
