@@ -232,7 +232,9 @@ class TestContentUnderstanding(unittest.TestCase):
         tracking_uri = mlflow.get_tracking_uri()
         try:
             with tempfile.TemporaryDirectory() as directory:
-                mlflow.set_tracking_uri((Path(directory) / "mlruns").as_uri())
+                mlflow.set_tracking_uri(
+                    f"sqlite:///{(Path(directory) / 'mlflow.db').as_posix()}"
+                )
                 experiment_id = mlflow.create_experiment("service-credentials")
                 mlflow.pyspark.ml.autolog(log_models=False)
                 for stage_type in (ContentUnderstanding, AnalyzeDocument):

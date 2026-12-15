@@ -2,7 +2,7 @@
 
 ## Wrong Java runtime
 
-The Spark 4.1 branch is built and tested with JDK 17. Check the active runtime:
+The Spark 4.3 branch is built and tested with JDK 17. Check the active runtime:
 
 ```bash
 java -version
@@ -41,3 +41,5 @@ If matches are present, inspect the suite and ask the user before running it.
 ## Python notes
 
 SynapseML Python wrappers are generated from Scala. Do not edit generated files under `target/`. Use `sbt codegen` when wrapper regeneration is needed.
+
+The repo-pinned `black==22.3.0` formatter calls `asyncio.get_event_loop()` without a running loop, which fails on Python 3.14+. Run `black` checks with Python 3.11–3.13 (matching `pipeline.yaml` and `.github/workflows/pr-validation.yml`).

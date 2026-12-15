@@ -8,6 +8,8 @@ import com.microsoft.azure.synapse.ml.core.test.base.TestBase
 import com.microsoft.azure.synapse.ml.fabric.{FabricTestConstants, HasFabricOperationsConnection}
 
 import java.io.{File, PrintWriter}
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.concurrent.{ExecutorService, Executors, TimeUnit}
 import scala.collection.mutable.ListBuffer
 import scala.concurrent.duration.Duration
@@ -154,10 +156,12 @@ class FabricSmokeTests extends TestBase with HasFabricNotebookTestConnection {
 class FabricNotebookTests extends TestBase with HasFabricNotebookTestConnection {
   protected def discoverNotebooks(): Array[File] = {
     SharedNotebookE2ETestUtilities.generateNotebooks()
-    FileUtilities.recursiveListFiles(SharedNotebookE2ETestUtilities.NotebooksDir)
+    val files = FileUtilities.recursiveListFiles(SharedNotebookE2ETestUtilities.NotebooksDir)
       .filter(_.getAbsolutePath.endsWith(".py"))
       .filter(f => FabricNotebookTests.IncludedNotebooks.exists(f.getName.startsWith))
       .sortBy(_.getAbsolutePath)
+    files.foreach(FabricNotebookTests.rewriteWasbSchemes)
+    files
   }
 
   val selectedPythonFiles: Array[File] = discoverNotebooks()
@@ -298,6 +302,136 @@ object FabricNotebookTests {
     failures.headOption.foreach { failure =>
       failures.tail.foreach(failure.addSuppressed)
       throw failure
+    }
+  }
+
+  private val WasbStringLiteralPattern =
+    """(?<![fF])(["'])(wasbs?://[^/"'@\s]+@[^/"'\s]+\.blob\.core\.windows\.net/[^"'\s]+)\1""".r
+
+  private val WasbStagingHelperMarker = "def _synapseml_stage_wasb("
+
+  private val WasbStagingHelper: String =
+    """def _synapseml_stage_wasb(url):
+      |    import tempfile
+      |    import urllib.parse
+      |    import urllib.request
+      |    import uuid
+      |    import xml.etree.ElementTree as ET
+      |    from pyspark.sql import SparkSession
+      |
+      |    parsed = urllib.parse.urlsplit(url)
+      |    if parsed.scheme not in ("wasb", "wasbs") or "@" not in parsed.netloc:
+      |        return url
+      |    container, host = parsed.netloc.split("@", 1)
+      |    prefix = parsed.path.lstrip("/").rstrip("/")
+      |    if not container or not host or not prefix:
+      |        raise ValueError(f"Unsupported WASB URL: {url}")
+      |
+      |    base_url = f"https://{host}/{container}"
+      |    blobs = []
+      |    marker = ""
+      |    while True:
+      |        list_url = (
+      |            f"{base_url}?restype=container&comp=list"
+      |            f"&prefix={urllib.parse.quote(prefix, safe='/')}"
+      |        )
+      |        if marker:
+      |            list_url += f"&marker={urllib.parse.quote(marker, safe='')}"
+      |        with urllib.request.urlopen(list_url, timeout=60) as resp:
+      |            root = ET.fromstring(resp.read())
+      |        for blob in root.findall(".//Blob"):
+      |            name = blob.findtext("Name")
+      |            if name:
+      |                blobs.append(name)
+      |        marker = (root.findtext("NextMarker") or "").strip()
+      |        if not marker:
+      |            break
+      |
+      |    dir_prefix = prefix + "/"
+      |    matched = [b for b in blobs if b == prefix or b.startswith(dir_prefix)]
+      |    children = [b for b in matched if b.startswith(dir_prefix)]
+      |    if children:
+      |        child_set = set(children)
+      |        files = [
+      |            b for b in children
+      |            if not b.endswith("/")
+      |            and not any(other.startswith(b + "/") for other in child_set)
+      |        ]
+      |    else:
+      |        files = [b for b in matched if b == prefix]
+      |    if not files:
+      |        raise RuntimeError(f"No public blobs found for {url}")
+      |
+      |    spark = SparkSession.builder.getOrCreate()
+      |    jvm = spark._jvm
+      |    hconf = spark._jsc.hadoopConfiguration()
+      |    default_fs = jvm.org.apache.hadoop.fs.FileSystem.get(hconf)
+      |    run_id = uuid.uuid4().hex
+      |    if default_fs.getUri().getScheme() == "file":
+      |        root_path = jvm.org.apache.hadoop.fs.Path(
+      |            tempfile.mkdtemp(prefix="synapseml_wasb_"), prefix
+      |        )
+      |    else:
+      |        root_path = jvm.org.apache.hadoop.fs.Path(
+      |            f"Files/_synapseml_wasb/{run_id}/{prefix}"
+      |        )
+      |    fs = root_path.getFileSystem(hconf)
+      |    qualified_root = fs.makeQualified(root_path)
+      |
+      |    for blob_name in files:
+      |        if children:
+      |            rel = blob_name[len(dir_prefix):]
+      |            dest = jvm.org.apache.hadoop.fs.Path(qualified_root, rel)
+      |        else:
+      |            dest = qualified_root
+      |        parent = dest.getParent()
+      |        if parent is not None:
+      |            fs.mkdirs(parent)
+      |        blob_url = f"{base_url}/{urllib.parse.quote(blob_name, safe='/')}"
+      |        with urllib.request.urlopen(blob_url, timeout=60) as resp:
+      |            out = fs.create(dest, True)
+      |            try:
+      |                while True:
+      |                    chunk = resp.read(65536)
+      |                    if not chunk:
+      |                        break
+      |                    out.write(chunk)
+      |            finally:
+      |                out.close()
+      |    return qualified_root.toString()
+      |""".stripMargin
+
+  // Fabric Runtime 2.1 removed the WASB driver, and public FNS blob accounts such as
+  // mmlspark cannot be read anonymously over ABFS (DFS returns HTTP 409 and ABFS has no
+  // anonymous auth). Stage public wasb(s):// datasets over anonymous HTTPS into the
+  // SJD's attached Default Lakehouse before Spark reads them.
+  private[nbtest] def rewriteWasbSchemes(content: String): String = {
+    if (content.contains(WasbStagingHelperMarker) || WasbStringLiteralPattern.findFirstIn(content).isEmpty) {
+      content
+    } else {
+      val rewrittenBody = WasbStringLiteralPattern.replaceAllIn(
+        content,
+        m => scala.util.matching.Regex.quoteReplacement(s"_synapseml_stage_wasb(${m.matched})")
+      )
+      val lines = rewrittenBody.split("\n", -1).toVector
+      val headerEnd = lines.indexWhere { line =>
+        val trimmed = line.trim
+        trimmed.nonEmpty &&
+          !trimmed.startsWith("#!") &&
+          !trimmed.startsWith("# -*-") &&
+          !trimmed.startsWith("# coding:") &&
+          !trimmed.startsWith("from __future__ import ")
+      }
+      val insertAt = if (headerEnd < 0) lines.length else headerEnd
+      (lines.take(insertAt) ++ Vector("", WasbStagingHelper, "") ++ lines.drop(insertAt)).mkString("\n")
+    }
+  }
+
+  private[nbtest] def rewriteWasbSchemes(file: File): Unit = {
+    val content = Files.readString(file.toPath, StandardCharsets.UTF_8)
+    val rewritten = rewriteWasbSchemes(content)
+    if (rewritten != content) {
+      Files.writeString(file.toPath, rewritten, StandardCharsets.UTF_8)
     }
   }
 

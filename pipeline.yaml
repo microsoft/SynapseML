@@ -15,6 +15,7 @@ trigger:
     - spark3.5
     - spark4.0
     - spark4.1
+    - spark4.3
   paths:
     exclude:
     - README.md
@@ -32,6 +33,7 @@ pr:
     - spark3.5
     - spark4.0
     - spark4.1
+    - spark4.3
   paths:
     exclude:
     - README.md
@@ -1081,7 +1083,7 @@ jobs:
         bash tools/ci/sbt_retry.sh setup
         sbt codegen
         sbt publishM2
-        SPARK_VERSION=4.1.1
+        SPARK_VERSION=4.3.0
         HADOOP_VERSION=3
         wget https://mmlspark.blob.core.windows.net/installers/spark-${SPARK_VERSION}-bin-hadoop${HADOOP_VERSION}.tgz \
           || wget https://archive.apache.org/dist/spark/spark-${SPARK_VERSION}/spark-${SPARK_VERSION}-bin-hadoop${HADOOP_VERSION}.tgz
@@ -1397,9 +1399,9 @@ jobs:
     - bash: |
         set -euo pipefail
         # Delta belongs only to this test invocation, not the published artifacts or ordinary AI shard.
-        # Delta 4.2.0 is built for Spark 4.1 and matches Fabric Runtime 2.0.
+        # Delta 4.5.0 is built for Spark 4.3 and matches Fabric Runtime 2.1.
         sbt -J-Xmx$(RECOVERY_HEAP) -J-Xms512m -J-Xss4m -Dsbt.log.noformat=true \
-          'set Seq(core / Test / fork := false, cognitive / Test / fork := false, cognitive / libraryDependencies += "io.delta" %% "delta-spark" % "4.2.0" % Test)' \
+          'set Seq(core / Test / fork := false, cognitive / Test / fork := false, cognitive / libraryDependencies += "io.delta" %% "delta-spark" % "4.5.0" % Test)' \
           "cognitive/testOnly $(RECOVERY_SUITES)"
       displayName: 'Test recovery'
       env:

@@ -364,10 +364,11 @@ class DatabricksUtilitiesSuite extends AnyFunSuite {
       s"expected at least ${DatabricksUtilities.GpuPoolMinimumCapacity}"))
   }
 
-  test("Reuse the migrated T4 pool with the Spark 4.1 Databricks runtime") {
+  test("Reuse the existing pools with the Spark 4.3 Databricks Runtime 19") {
     assert(DatabricksUtilities.PoolName === "synapseml-build-18.0")
     assert(DatabricksUtilities.GpuPoolName === "synapseml-build-14.3-gpu")
-    assert(DatabricksUtilities.AdbGpuRuntime === "18.0.x-gpu-ml-scala2.13")
+    assert(DatabricksUtilities.AdbRuntime === "19.x-scala2.13")
+    assert(DatabricksUtilities.AdbGpuRuntime === "19.x-gpu-ml-scala2.13")
   }
 
   test("Parse Databricks cluster termination details") {
@@ -574,12 +575,16 @@ class DatabricksUtilitiesSuite extends AnyFunSuite {
           .map(_.asJsObject.fields("package").convertTo[String])
       }
 
+    assert(packages.contains("pytorch-lightning==1.5.0"))
     assert(packages.contains("transformers==4.49.0"))
     assert(packages.contains("huggingface-hub==0.26.0"))
     assert(packages.contains("sentence-transformers==4.0.2"))
     assert(packages.contains("accelerate==0.26.0"))
+    assert(!packages.exists(_.startsWith("protobuf==")))
     assert(!packages.exists(_.startsWith("torch==")))
     assert(!packages.exists(_.startsWith("torchvision==")))
+    assert(DatabricksUtilities.PipPackages.contains("mlflow==3.18.1"))
+    assert(!DatabricksUtilities.PipPackages.exists(_.startsWith("numpy==")))
   }
 
   test("Select all GPU notebooks in deterministic order") {

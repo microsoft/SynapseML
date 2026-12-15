@@ -7,13 +7,13 @@ import shutil
 import tempfile
 
 import pytest
-from horovod.spark.common.store import LocalStore
 from pyspark.ml.evaluation import MulticlassClassificationEvaluator
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col
 from pyspark.sql.types import DoubleType
 from pytorch_lightning.callbacks import ModelCheckpoint
 from synapse.ml.dl import *
+from horovod.spark.common.store import LocalStore
 
 from .conftest import CallbackBackend
 from .test_deep_vision_model import MyDummyCallback

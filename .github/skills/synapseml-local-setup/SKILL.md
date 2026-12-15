@@ -1,7 +1,7 @@
 ---
 name: synapseml-local-setup
-description: Set up and validate the Spark 4.1 SynapseML branch locally in WSL or Linux. Use for sbt compile/test, Java toolchain, Scala 2.13, Spark, or local validation failures.
-compatibility: Linux/WSL with bash, git, rg, sbt, and JDK 17 installed. Designed for the SynapseML spark4.1 branch.
+description: Set up and validate the Spark 4.3 SynapseML branch locally in WSL or Linux. Use for sbt compile/test, Java toolchain, Scala 2.13, Spark, or local validation failures.
+compatibility: Linux/WSL with bash, git, rg, sbt, and JDK 17 installed. Designed for the SynapseML spark4.3 branch.
 ---
 
 # SynapseML Local Setup
@@ -83,5 +83,5 @@ If tests fail before compiling project code, load [references/troubleshooting.md
 ## Expected toolchain
 
 - JDK: `/usr/lib/jvm/java-17-openjdk-amd64`
-- SynapseML: Scala `2.13.17`, Spark `4.1.1`
+- SynapseML: Scala `2.13.18`, Spark `4.3.0`
 - sbt: version pinned in `project/build.properties`

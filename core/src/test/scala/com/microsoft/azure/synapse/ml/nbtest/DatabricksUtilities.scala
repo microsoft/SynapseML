@@ -34,16 +34,17 @@ object DatabricksUtilities {
 
   // ADB Info
   val Region = "eastus"
+  // Instance pools are runtime-agnostic, so Spark 4.3 shares the existing CPU and migrated T4 GPU pools.
   val PoolName = "synapseml-build-18.0"
-  // Instance pools are runtime-agnostic, so Spark 4.1 shares the migrated T4 pool instead of duplicating GPU quota.
   val GpuPoolName = "synapseml-build-14.3-gpu"
   private[nbtest] val GpuPoolNodeType = "Standard_NC16as_T4_v3"
   private[nbtest] val GpuWorkersPerRun = 1
   private[nbtest] val GpuConcurrentRuns = 3
   private[nbtest] val GpuPoolMinimumCapacity = GpuWorkersPerRun * GpuConcurrentRuns
-  val AdbRuntime = "18.0.x-scala2.13"
-  // https://docs.databricks.com/en/release-notes/runtime/18.0.html
-  val AdbGpuRuntime = "18.0.x-gpu-ml-scala2.13"
+  // https://learn.microsoft.com/en-us/azure/databricks/release-notes/runtime/19
+  val AdbRuntime = "19.x-scala2.13"
+  // https://learn.microsoft.com/en-us/azure/databricks/release-notes/runtime/19ml
+  val AdbGpuRuntime = "19.x-gpu-ml-scala2.13"
   val NumWorkers = 5
   val AutoTerminationMinutes = 15
 
@@ -187,9 +188,10 @@ object DatabricksUtilities {
     "bs4",
     "plotly",
     "Pillow",
-    "onnxmltools==1.7.0",
+    "onnxmltools==1.17.0",
     "lightgbm",
-    "mlflow==2.21.3",
+    // MLflow 3.x preserves DBR 19's protobuf 6.x, pyarrow 21.x, and numpy 2.x.
+    "mlflow==3.18.1",
     "langchain==1.3.14",
     "langchain-classic==1.0.8",
     "langchain-community==0.4.2",
@@ -199,8 +201,6 @@ object DatabricksUtilities {
     "pdfminer.six",
     "sqlparse",
     // "raiwidgets", // Broken on ADB
-    "interpret-community",
-    "numpy==1.26.4",
     "unstructured==0.10.24",
     "pytesseract"
   )
@@ -233,7 +233,6 @@ object DatabricksUtilities {
     Map("pypi" -> Map("package" -> "sentence-transformers==4.0.2")),
     Map("pypi" -> Map("package" -> "jinja2==3.1.6")),
     Map("pypi" -> Map("package" -> "petastorm==0.12.1")),
-    Map("pypi" -> Map("package" -> "protobuf==5.29.4")),
     Map("pypi" -> Map("package" -> "accelerate==0.26.0"))
   ).toJson.compactPrint
 
