@@ -34,16 +34,17 @@ object DatabricksUtilities {
 
   // ADB Info
   val Region = "eastus"
+  // Instance pools are runtime-agnostic, so Spark 4.3 shares the existing CPU and migrated T4 GPU pools.
   val PoolName = "synapseml-build-18.0"
-  // Instance pools are runtime-agnostic, so Spark 4.1 shares the migrated T4 pool instead of duplicating GPU quota.
   val GpuPoolName = "synapseml-build-14.3-gpu"
   private[nbtest] val GpuPoolNodeType = "Standard_NC16as_T4_v3"
   private[nbtest] val GpuWorkersPerRun = 1
   private[nbtest] val GpuConcurrentRuns = 3
   private[nbtest] val GpuPoolMinimumCapacity = GpuWorkersPerRun * GpuConcurrentRuns
-  val AdbRuntime = "18.0.x-scala2.13"
-  // https://docs.databricks.com/en/release-notes/runtime/18.0.html
-  val AdbGpuRuntime = "18.0.x-gpu-ml-scala2.13"
+  // https://learn.microsoft.com/en-us/azure/databricks/release-notes/runtime/19
+  val AdbRuntime = "19.x-scala2.13"
+  // https://learn.microsoft.com/en-us/azure/databricks/release-notes/runtime/19ml
+  val AdbGpuRuntime = "19.x-gpu-ml-scala2.13"
   val NumWorkers = 5
   val AutoTerminationMinutes = 15
 
