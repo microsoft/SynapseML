@@ -17,6 +17,7 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths}
 import java.util.jar.JarFile
+import java.util.regex.Pattern
 
 object FabricNativeProbe {
   private[nbtest] val Modules: Map[String, Class[_]] = Map(
@@ -56,6 +57,31 @@ object FabricNativeProbe {
       mappings.getLines().map(_.split("\\s+", 6).last).filter(_.startsWith("/")).toSet
     }.get
 
+  private val AbiLibraries: Seq[(String, Pattern, String)] = Seq(
+    ("libc", Pattern.compile("""^libc(?:\.so\.6|-\d+(?:\.\d+)+\.so)$"""), "GLIBC_2.29"),
+    ("libstdc++", Pattern.compile("""^libstdc\+\+\.so\.6(?:\.\d+)*$"""), "GLIBCXX_3.4.26"))
+
+  private[nbtest] def resolveAbiMappings(paths: Set[String]): Map[String, Seq[String]] =
+    AbiLibraries.map { case (library, pattern, _) =>
+      val mapped = paths.toSeq.sorted.filter { path =>
+        path.startsWith("/") && pattern.matcher(path.substring(path.lastIndexOf('/') + 1)).matches()
+      }
+      require(mapped.nonEmpty, s"No mapping for $library")
+      library -> mapped
+    }.toMap
+
+  private[nbtest] def checkAbi(paths: Set[String]): Seq[String] = {
+    val mappings = resolveAbiMappings(paths)
+    AbiLibraries.map { case (library, _, symbol) =>
+      val files = mappings(library)
+      files.foreach { file =>
+        val contents = new String(Files.readAllBytes(Paths.get(file)), StandardCharsets.ISO_8859_1)
+        require(contents.contains(symbol + "\u0000"), s"$file lacks $symbol")
+      }
+      s"${files.mkString(",")}:$symbol"
+    }
+  }
+
   private def checkBinary(paths: Set[String], dependency: String, entry: String): String = {
     val name = Paths.get(entry).getFileName.toString
     val mapped = paths.filter(_.endsWith("/" + name))
@@ -83,13 +109,7 @@ object FabricNativeProbe {
       "onnxruntime" -> "ai/onnxruntime/native/linux-x64/libonnxruntime4j_jni.so",
       "vw-jni" -> "natives/linux_64/libvw_jni.so")
     val binaries = libraries.map { case (dep, entry) => checkBinary(paths, dep, entry) }
-    val abi = Seq("/libc.so.6" -> "GLIBC_2.29", "/libstdc++.so.6" -> "GLIBCXX_3.4.26").map {
-      case (library, symbol) =>
-        val file = paths.find(_.contains(library)).getOrElse(sys.error(s"No mapping for $library"))
-        val contents = new String(Files.readAllBytes(Paths.get(file)), StandardCharsets.ISO_8859_1)
-        require(contents.contains(symbol + "\u0000"), s"$file lacks $symbol")
-        s"$file:$symbol"
-    }
+    val abi = checkAbi(paths)
     (abi ++ binaries).mkString(",")
   }
 
