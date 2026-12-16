@@ -753,6 +753,8 @@ jobs:
     dependsOn: [BuildAndCacheSbt, Style, UnitTests, PythonTests, Publish]
     condition: and(succeeded(), eq('${{ parameters.publishRelease }}', true))
     variables:
+      # ESRP 14 declares a Node 20 handler; hosted agents only guarantee Node 24.
+      AGENT_USE_NODE24: 'true'
       releaseDbcArtifact: $[ dependencies.Publish.outputs['buildDbc.artifactName'] ]
       releaseBlobArtifact: $[ dependencies.Publish.outputs['publishArtifacts.blobArtifactName'] ]
     cancelTimeoutInMinutes: 0
@@ -887,14 +889,14 @@ jobs:
           PGP-PW: $(pgp-pw)
           SYNAPSEML_ENABLE_PUBLISH: true
         displayName: 'publish jar package to maven central'
-      - task: EsrpRelease@9
+      - task: EsrpRelease@14
         inputs:
           connectedservicename: 'SynapseML-ESRP-Service-Connection'
           usemanagedidentity: true
           keyvaultname: 'esrp-kv-ame'
           signcertname: 'esrp-release-mi-cert'
           clientid: '1fc1c0d1-5a85-4081-8f1e-12a8c225b9a6'
-          contenttype: maven
+          contenttype: Maven
           folderlocation: '$(Build.ArtifactStagingDirectory)/maven-release-$(System.JobAttempt)'
           owners: 'zhoubo@microsoft.com,marcozo@microsoft.com,romanbat@microsoft.com'
           approvers: 'romanbat@microsoft.com,markus.weimer@microsoft.com,negust@microsoft.com'

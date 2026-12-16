@@ -425,8 +425,12 @@ gh() {
 
 
 def test_both_workflow_python_mappings_match_the_release_matrix():
+    import release_matrix as matrix
+
     expected = {
-        target.branch: target.python for target in guard.TARGETS if not target.is_anchor
+        target.branch: target.python
+        for target in map(matrix.TARGETS_BY_KEY.get, matrix.WORKFLOW_TARGET_KEYS)
+        if not target.is_anchor
     }
     assert TARGETS == expected
     for filename, step in (

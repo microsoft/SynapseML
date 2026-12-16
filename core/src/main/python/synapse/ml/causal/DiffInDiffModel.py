@@ -75,12 +75,12 @@ class DiffInDiffModel(_DiffInDiffModel):
 
     @property
     def lossHistoryTimeWeights(self):
-        return DiffInDiffModel._unwrapOption(
-            self.summary.getLossHistoryTimeWeightsJava()
+        return DiffInDiffModel._mapOption(
+            self.summary.getLossHistoryTimeWeightsJava(), list
         )
 
     @property
     def lossHistoryUnitWeights(self):
-        return DiffInDiffModel._unwrapOption(
-            self.summary.getLossHistoryUnitWeightsJava()
+        return DiffInDiffModel._mapOption(
+            self.summary.getLossHistoryUnitWeightsJava(), list
         )
