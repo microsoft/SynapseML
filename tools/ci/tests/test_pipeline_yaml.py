@@ -1507,9 +1507,9 @@ def test_release_publication_waits_only_for_enabled_optional_test_jobs():
                 "DatabricksGPUE2E",
             ]
         },
-        {"${{ if eq(parameters.testFabricE2E, true) }}": ["FabricE2E"]},
         {"${{ if eq(parameters.testWebsiteSamples, true) }}": ["WebsiteSamplesTests"]},
     ]
+    assert jobs["FabricE2E"]["condition"] is False
     required_tests = {
         name
         for name, job in jobs.items()

@@ -212,8 +212,7 @@ jobs:
         - ${{ if eq(parameters.testDatabricksE2E, true) }}:
           - DatabricksCPUE2E
           - DatabricksGPUE2E
-        - ${{ if eq(parameters.testFabricE2E, true) }}:
-          - FabricE2E
+        # FabricE2E is disabled on Spark 4.0. A skipped dependency skips Publish too.
         - ${{ if eq(parameters.testWebsiteSamples, true) }}:
           - WebsiteSamplesTests
     ${{ else }}:
