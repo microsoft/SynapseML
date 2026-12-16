@@ -368,7 +368,7 @@ lazy val cognitive = (project in file("cognitive"))
 lazy val opencv = (project in file("opencv"))
   .dependsOn(core % "test->test;compile->compile")
   .settings(settings ++ Seq(
-    libraryDependencies += ("org.openpnp" % "opencv" % "3.2.0-1"),
+    libraryDependencies += ("org.openpnp" % "opencv" % "4.9.0-0"),
     name := "synapseml-opencv"
   ): _*)
 
