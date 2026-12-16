@@ -10,6 +10,7 @@ on:
       - "deep-learning/**"
       - "lightgbm/**"
       - "opencv/**"
+      - "vw/**"
       - "tools/native/**"
       - "build.sbt"
       - "**/build.sbt"
@@ -62,6 +63,17 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
           sbt sbtVersion
+
+      - name: Build and test Vowpal Wabbit on Linux ARM64
+        env:
+          SYNAPSEML_VW_ARM64_NATIVES_DIR: ${{ runner.temp }}/vw-linux-aarch64
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          bash tools/native/vw/build-linux.sh aarch64 "$SYNAPSEML_VW_ARM64_NATIVES_DIR"
+          (cd "$SYNAPSEML_VW_ARM64_NATIVES_DIR" && sha256sum -c SHA256SUMS)
+          export LD_LIBRARY_PATH="$SYNAPSEML_VW_ARM64_NATIVES_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          sbt "vw/testOnly *VowpalWabbitArmNativeSuite"
 
       - name: Build LightGBM Linux ARM64 natives
         run: |

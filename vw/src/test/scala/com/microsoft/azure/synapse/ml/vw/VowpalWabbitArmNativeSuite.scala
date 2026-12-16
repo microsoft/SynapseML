@@ -87,18 +87,34 @@ class VowpalWabbitArmNativeSuite extends TestBase {
     }
   }
 
-  test("ARM detection does not block a working host native library") {
-    assume(!NativeLoader.isArm64, "This test simulates ARM detection with the host's x64 native library")
+  test("ARM training and progressive prediction use the host native library") {
     import spark.implicits._
-    val data = Seq((0.0, Vectors.dense(0.0)), (1.0, Vectors.dense(1.0))).toDF("label", "features")
+    val data = Seq.fill(16)(Seq((0.0, Vectors.dense(0.0)), (1.0, Vectors.dense(1.0))))
+      .flatten.toDF("label", "features")
     val progressiveData = Seq("1 |a 1:1").toDF("input")
-    withArchitecture("aarch64") {
+    def trainAndScore(): Unit = {
       val model = new VowpalWabbitRegressor().fit(data.repartition(1))
       StreamUtilities.using(model.vw) { _ =>
-        assert(model.transform(data).select("prediction").collect().length == 2)
+        val predictions = model.transform(data).select("prediction").as[Double].collect()
+        assert(predictions.length == 32)
+        assert(predictions.forall(java.lang.Double.isFinite))
+        assert(predictions.distinct.length == 2)
         assert(model.getReadableModel.nonEmpty)
       }.get
       assert(new VowpalWabbitGenericProgressive().transform(progressiveData.repartition(1)).collect().length == 1)
+    }
+    if (NativeLoader.isArm64) {
+      assume(System.getProperty("os.name").startsWith("Linux"), "The VW ARM64 build targets Linux")
+      trainAndScore()
+      sys.env.get("SYNAPSEML_VW_ARM64_NATIVES_DIR").foreach { directory =>
+        val library = new File(directory, "libvw_jni.so").getCanonicalPath
+        val loaded = StreamUtilities.usingSource(scala.io.Source.fromFile("/proc/self/maps")) { mappings =>
+          mappings.getLines().exists(_.endsWith(library))
+        }.get
+        assert(loaded, s"Expected the JVM to load $library")
+      }
+    } else {
+      withArchitecture("aarch64")(trainAndScore())
     }
   }
 }
