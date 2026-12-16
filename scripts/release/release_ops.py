@@ -72,6 +72,7 @@ ADVISORY_TASKS = {
     "Cache sbt launcher boot": ("d53ccab4-555e-4494-9d06-11db043fb4a9", "2"),
     "Cache sbt ivy dependencies": ("d53ccab4-555e-4494-9d06-11db043fb4a9", "2"),
     "Cache Coursier dependencies": ("d53ccab4-555e-4494-9d06-11db043fb4a9", "2"),
+    "Cache LightGBM Linux ARM64 natives": ("d53ccab4-555e-4494-9d06-11db043fb4a9", "2"),
     "Use cached Anaconda environment": ("d53ccab4-555e-4494-9d06-11db043fb4a9", "2"),
     "Load Codecov token": ("1e244d32-2dd4-4165-96fb-b7441ca9331e", "2"),
     "Upload Coverage Report To Codecov.io": (
