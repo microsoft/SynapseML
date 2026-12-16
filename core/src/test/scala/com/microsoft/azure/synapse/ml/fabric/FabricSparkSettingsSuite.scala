@@ -36,4 +36,20 @@ class FabricSparkSettingsSuite extends AnyFunSuite {
       "'spark.executorEnv.IS_SYNAPSE_INTERNAL': 'true'",
       "'spark.executor.heartbeatInterval': '60s'"))
   }
+
+  test("only the native probe requests the published test jar and all native modules") {
+    val entries = FabricSparkSettings.entries("SYNAPSE_INTERNAL", includePackages = true, nativeManifest = Some("abc"))
+    val packages = setting(entries, "spark.jars.packages").get.split(",").toSet
+    assert(packages == Set("core", "opencv", "vw", "lightgbm", "deep-learning").map { module =>
+      s"com.microsoft.azure:synapseml-${module}_$ScalaVersionSuffix:${BuildInfo.version}"
+    })
+    assert(setting(entries, "spark.jars").exists(_.endsWith(s"${BuildInfo.version}-tests.jar")))
+    assert(setting(entries, "spark.synapseml.nativeManifest").contains("abc"))
+    assert(setting(entries, "spark.synapseml.expectedSpark").contains(org.apache.spark.SPARK_VERSION))
+    Seq("driver", "executor").foreach { role =>
+      val key = s"spark.$role.extraJavaOptions"
+      assert(setting(entries, key).exists(_.contains("-Djava.library.path=")))
+      assert(setting(FabricSparkSettings.entries("SYNAPSE_INTERNAL", includePackages = true), key).isEmpty)
+    }
+  }
 }

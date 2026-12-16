@@ -508,7 +508,8 @@ def test_fabric_e2e_cleans_stale_artifacts_before_running_tests():
     )
     test_command = (
         '"testOnly com.microsoft.azure.synapse.ml.nbtest.FabricSmokeTests '
-        'com.microsoft.azure.synapse.ml.nbtest.FabricNotebookTests"'
+        "com.microsoft.azure.synapse.ml.nbtest.FabricNotebookTests "
+        'com.microsoft.azure.synapse.ml.nbtest.FabricNativeTests"'
     )
     assert script.count("sbt ") == 1
     assert cleanup_command not in script
@@ -1052,9 +1053,13 @@ def test_fabric_preflight_stops_without_certificate_or_account(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Fabric pipeline scripts require Bash")
-@pytest.mark.parametrize("cleanup_exit,e2e_exit", [(0, 0), (17, 0), (0, 23), (None, 0)])
+@pytest.mark.parametrize(
+    "cleanup_exit,e2e_exit,native",
+    [(0, 0, "pass"), (17, 0, "missing"), (0, 23, "failure"), (None, 0, "missing")]
+    + [(0, 0, state) for state in ("missing", "skipped", "failure", "error")],
+)
 def test_fabric_preflight_scripts_preserve_exit_codes_and_evidence(
-    tmp_path, cleanup_exit, e2e_exit
+    tmp_path, cleanup_exit, e2e_exit, native
 ):
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
@@ -1073,6 +1078,12 @@ if [[ "$*" == *FabricTestCleanup* ]]; then
 else
   rm -f "${prefix}FabricTestCleanup.xml"
   printf '<testsuite/>\\n' > "${prefix}FabricSmokeTests.xml"
+  if [[ "$*" == *FabricNativeTests* && "$NATIVE" != missing ]]; then
+    mkdir -p "$(dirname "$NATIVE_REPORT")"
+    tag=""
+    if [[ "$NATIVE" != pass ]]; then tag="<$NATIVE/>"; fi
+    printf '<testsuite><testcase name="fabric_native_x64.py">%s</testcase></testsuite>\\n' "$tag" > "$NATIVE_REPORT"
+  fi
 fi
 exit "$MOCK_SBT_EXIT"
 """
@@ -1083,6 +1094,9 @@ exit "$MOCK_SBT_EXIT"
     env = os.environ.copy()
     env["PATH"] = f"{mock_bin}{os.pathsep}{env['PATH']}"
     env["MOCK_REPORTS"] = str(source / "core" / "target" / "test-reports")
+    report = "TEST-com.microsoft.azure.synapse.ml.nbtest.FabricNativeTests.xml"
+    env["NATIVE_REPORT"] = str(source / "target" / "test-reports" / report)
+    env["NATIVE"] = native
     env["INTEGRATION_CERTIFICATE"] = "test-certificate"
     env["INTEGRATION_ACCOUNT"] = "test-admin@test-tenant.onmicrosoft.com"
 
@@ -1108,10 +1122,12 @@ exit "$MOCK_SBT_EXIT"
         assert cleanup.returncode == cleanup_exit, cleanup.stderr
     if cleanup_exit == 0:
         e2e = run_step("E2E", e2e_exit)
-        assert e2e.returncode == e2e_exit, e2e.stderr
+        expected = e2e_exit or int(native != "pass")
+        assert e2e.returncode == expected, e2e.stderr
     collect = run_step("Collect Fabric E2E evidence", 0)
     assert collect.returncode == 0, collect.stderr
     artifact_root = staging / "fabric-e2e"
+    assert (artifact_root / "test-reports" / report).is_file() == (native != "missing")
     metadata = (artifact_root / "run-metadata.txt").read_text()
     assert "source_version=test-source-sha" in metadata
     if cleanup_exit is None:

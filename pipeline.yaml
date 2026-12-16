@@ -643,7 +643,7 @@ jobs:
           printf '%s\n' \
             'authentication=key-vault' \
             'source_version=$(Build.SourceVersion)' \
-            'suites=FabricTestCleanup,FabricSmokeTests,FabricNotebookTests' \
+            'suites=FabricTestCleanup,FabricSmokeTests,FabricNotebookTests,FabricNativeTests' \
             'cleanup_step=preparing' \
             > "$artifact_root/run-metadata.txt"
 
@@ -678,12 +678,27 @@ jobs:
           printf '%s\n' 'e2e_step=preparing' >> "$artifact_root/run-metadata.txt"
           source activate synapseml
           printf '%s\n' 'e2e_step=running' >> "$artifact_root/run-metadata.txt"
+          native_report='$(Build.SourcesDirectory)/target/test-reports/TEST-com.microsoft.azure.synapse.ml.nbtest.FabricNativeTests.xml'
+          rm -f "$native_report"
           set +e
-          sbt "testOnly com.microsoft.azure.synapse.ml.nbtest.FabricSmokeTests com.microsoft.azure.synapse.ml.nbtest.FabricNotebookTests"
+          sbt "testOnly com.microsoft.azure.synapse.ml.nbtest.FabricSmokeTests com.microsoft.azure.synapse.ml.nbtest.FabricNotebookTests com.microsoft.azure.synapse.ml.nbtest.FabricNativeTests"
           sbt_exit_code=$?
           set -e
           printf 'e2e_step=finished\nsbt_exit_code=%s\n' "$sbt_exit_code" \
             >> "$artifact_root/run-metadata.txt"
+          if [ -f "$native_report" ]; then
+            cp "$native_report" "$artifact_root/test-reports/"
+          fi
+          if [ "$sbt_exit_code" = 0 ]; then
+            python3 - "$native_report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse(sys.argv[1]).findall(".//testcase[@name='fabric_native_x64.py']")
+          if len(cases) != 1 or any(cases[0].find(tag) is not None for tag in ("skipped", "failure", "error")):
+              sys.exit("Fabric x64 native compatibility test did not pass")
+          PY
+          fi
           exit "$sbt_exit_code"
       env:
         INTEGRATION_ENV: $(sempy-integration-region)
