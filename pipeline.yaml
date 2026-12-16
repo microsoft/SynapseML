@@ -179,6 +179,51 @@ jobs:
         maxAttempts: 7
         maxBackoffSeconds: 180
 
+- job: BuildLightGBMArm64Natives
+  displayName: 'Build LightGBM Linux ARM64 natives'
+  timeoutInMinutes: 180
+  cancelTimeoutInMinutes: 0
+  pool:
+    vmImage: $(UBUNTU_VERSION)
+  steps:
+    - task: Cache@2
+      displayName: 'Cache LightGBM Linux ARM64 natives'
+      continueOnError: true
+      inputs:
+        key: 'lightgbm-linux-aarch64 | v1 | tools/native/lightgbm/build-linux.sh | tools/native/lightgbm/build-in-container.sh | tools/native/lightgbm/lightgbmlib-3.3.510-exports.txt'
+        path: '$(Build.ArtifactStagingDirectory)/lightgbm-linux-aarch64'
+        cacheHitVar: LIGHTGBM_ARM64_CACHE_RESTORED
+    - bash: |
+        set -euo pipefail
+        if [ "$(uname -m)" != "aarch64" ]; then
+          # qemu-v10.0.4
+          docker run --privileged --rm \
+            tonistiigi/binfmt@sha256:8f58e6214f4cc9dc83ce8f5acad1ece508eb6b20e696a8c1e9f274481982c541 \
+            --install arm64
+        fi
+        OUT_DIR="$(Build.ArtifactStagingDirectory)/lightgbm-linux-aarch64"
+        bash tools/native/lightgbm/build-linux.sh aarch64 "$OUT_DIR"
+      displayName: 'Build LightGBM Linux ARM64 native libraries'
+      condition: and(succeeded(), ne(variables.LIGHTGBM_ARM64_CACHE_RESTORED, 'true'))
+    - bash: |
+        set -euo pipefail
+        OUT_DIR="$(Build.ArtifactStagingDirectory)/lightgbm-linux-aarch64"
+        for required in lib_lightgbm.so lib_lightgbm_swig.so SHA256SUMS BUILD_INFO; do
+          test -s "$OUT_DIR/$required"
+        done
+        (cd "$OUT_DIR" && sha256sum -c SHA256SUMS)
+      displayName: 'Verify LightGBM Linux ARM64 native libraries'
+    # The name is attempt-scoped so a rerun of this job does not collide with the
+    # artifact an earlier attempt already published.
+    - bash: echo "##vso[task.setvariable variable=artifactName;isOutput=true]lightgbm-linux-aarch64-$(System.JobAttempt)"
+      name: publishNatives
+      displayName: 'Name LightGBM Linux ARM64 natives artifact'
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish LightGBM Linux ARM64 natives'
+      inputs:
+        targetPath: '$(Build.ArtifactStagingDirectory)/lightgbm-linux-aarch64'
+        artifact: '$(publishNatives.artifactName)'
+
 - job: Style
   dependsOn: BuildAndCacheSbt
   cancelTimeoutInMinutes: 0
@@ -204,6 +249,7 @@ jobs:
     ${{ if eq(parameters.publishRelease, true) }}:
       dependsOn:
         - BuildAndCacheSbt
+        - BuildLightGBMArm64Natives
         - Style
         - UnitTests
         - AIPromptRecovery
@@ -219,8 +265,12 @@ jobs:
         - ${{ if eq(parameters.testWebsiteSamples, true) }}:
           - WebsiteSamplesTests
     ${{ else }}:
-      dependsOn: BuildAndCacheSbt
+      dependsOn:
+        - BuildAndCacheSbt
+        - BuildLightGBMArm64Natives
     condition: and(succeeded(), eq('${{ parameters.publishArtifacts }}', true))
+    variables:
+      lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
     cancelTimeoutInMinutes: 0
     pool:
       vmImage: $(UBUNTU_VERSION)
@@ -276,6 +326,7 @@ jobs:
           inputs:
             targetPath: '$(Build.ArtifactStagingDirectory)/dbc-release-$(System.JobAttempt)'
             artifact: '$(buildDbc.artifactName)'
+      - template: templates/lightgbm_arm64_natives.yml
       - task: MavenAuthenticate@0
         name: mavenAuthPublicPackages
         displayName: Authenticate SynapseML_PublicPackages
@@ -342,6 +393,8 @@ jobs:
           PGP-PUBLIC: $(pgp-public)
           PGP-PW: $(pgp-pw)
           SYNAPSEML_ENABLE_PUBLISH: true
+          SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: $(Pipeline.Workspace)/lightgbm-linux-aarch64
+          SYNAPSEML_REQUIRE_LIGHTGBM_ARM64_NATIVES: 'true'
           RELEASE_REQUESTED: ${{ parameters.publishRelease }}
           PRIMARY_RELEASE: $(isPrimaryRelease)
           RELEASE_PLAN_BASE64: ${{ parameters.release_plan_base64 }}
@@ -364,7 +417,9 @@ jobs:
         displayName: Publish Badges
 
 - job: DatabricksCPUE2E
-  dependsOn: BuildAndCacheSbt
+  dependsOn:
+    - BuildAndCacheSbt
+    - BuildLightGBMArm64Natives
   displayName: 'Databricks CPU E2E'
   condition: >-
     and(
@@ -381,6 +436,7 @@ jobs:
     MML_ADB_AUTH_TYPE: "aad"
     MML_ADB_WORKSPACE_HOST: "adb-1885762835647850.10.azuredatabricks.net"
     MML_ADB_WORKSPACE_RESOURCE_ID: "/subscriptions/e342c2c0-f844-4b18-9208-52c8c234c30e/resourceGroups/marhamil-mmlspark/providers/Microsoft.Databricks/workspaces/synapseml-build-adb"
+    lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
   strategy:
     matrix:
       databricks-cpu-1:
@@ -397,7 +453,9 @@ jobs:
     - template: templates/databricks_e2e_steps.yml
 
 - job: DatabricksGPUE2E
-  dependsOn: BuildAndCacheSbt
+  dependsOn:
+    - BuildAndCacheSbt
+    - BuildLightGBMArm64Natives
   displayName: 'Databricks GPU E2E'
   condition: >-
     and(
@@ -415,6 +473,7 @@ jobs:
     MML_ADB_AUTH_TYPE: "aad"
     MML_ADB_WORKSPACE_HOST: "adb-1885762835647850.10.azuredatabricks.net"
     MML_ADB_WORKSPACE_RESOURCE_ID: "/subscriptions/e342c2c0-f844-4b18-9208-52c8c234c30e/resourceGroups/marhamil-mmlspark/providers/Microsoft.Databricks/workspaces/synapseml-build-adb"
+    lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
 # The DatabricksRapidsTests suite remains disabled until its existing failures are fixed.
   steps:
     - template: templates/databricks_e2e_steps.yml
@@ -526,6 +585,7 @@ jobs:
   dependsOn:
     - BuildAndCacheSbt
     - FabricTestCertificate
+    - BuildLightGBMArm64Natives
   displayName: 'Fabric E2E'
   # Its failures fail the build. It still runs after a failed certificate fetch,
   # which only warns, so its preflight can fail the build with a clear error.
@@ -544,6 +604,7 @@ jobs:
   variables:
     sempy-integration-certificate: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.certificate'] ]
     fabric-certificate-account: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.account'] ]
+    lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
   steps:
     - template: templates/sbt_cache.yml
     - template: templates/update_cli.yml
@@ -752,11 +813,12 @@ jobs:
 
 - ${{ if and(eq(parameters.publishRelease, true), eq(parameters.publishArtifacts, true)) }}:
   - job: Release
-    dependsOn: [BuildAndCacheSbt, Style, UnitTests, PythonTests, Publish]
+    dependsOn: [BuildAndCacheSbt, BuildLightGBMArm64Natives, Style, UnitTests, PythonTests, Publish]
     condition: and(succeeded(), eq('${{ parameters.publishRelease }}', true))
     variables:
       releaseDbcArtifact: $[ dependencies.Publish.outputs['buildDbc.artifactName'] ]
       releaseBlobArtifact: $[ dependencies.Publish.outputs['publishArtifacts.blobArtifactName'] ]
+      lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
     cancelTimeoutInMinutes: 0
     pool:
       vmImage: $(UBUNTU_VERSION)
@@ -825,6 +887,7 @@ jobs:
           buildType: 'current'
           artifactName: '$(releaseBlobArtifact)'
           targetPath: '$(Build.ArtifactStagingDirectory)/blob-receipt-$(System.JobAttempt)'
+      - template: templates/lightgbm_arm64_natives.yml
       - bash: |
           set -euo pipefail
           if [[ ! "$DBC_ARTIFACT" =~ ^release-dbc-[1-9][0-9]*$ ]]; then
@@ -871,6 +934,8 @@ jobs:
           PGP-PW: $(pgp-pw)
           PYPI-API-TOKEN: $(pypi-api-token)
           SYNAPSEML_ENABLE_PUBLISH: true
+          SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: $(Pipeline.Workspace)/lightgbm-linux-aarch64
+          SYNAPSEML_REQUIRE_LIGHTGBM_ARM64_NATIVES: 'true'
         displayName: 'publish python package to pypi'
       - bash: |
           set -e
@@ -888,6 +953,8 @@ jobs:
           PGP-PUBLIC: $(pgp-public)
           PGP-PW: $(pgp-pw)
           SYNAPSEML_ENABLE_PUBLISH: true
+          SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: $(Pipeline.Workspace)/lightgbm-linux-aarch64
+          SYNAPSEML_REQUIRE_LIGHTGBM_ARM64_NATIVES: 'true'
         displayName: 'publish jar package to maven central'
       - task: EsrpRelease@9
         inputs:
@@ -1120,7 +1187,11 @@ jobs:
     - template: templates/publish_coverage_ado.yml
 
 - job: WebsiteSamplesTests
-  dependsOn: BuildAndCacheSbt
+  dependsOn:
+    - BuildAndCacheSbt
+    - BuildLightGBMArm64Natives
+  variables:
+    lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
   cancelTimeoutInMinutes: 0
   condition: and(succeeded(), eq(variables.runTests, 'True'), eq('${{ parameters.testWebsiteSamples }}', true))
   pool:

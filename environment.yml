@@ -7,14 +7,14 @@ dependencies:
   # Aligned with Fabric Spark 4.3 VHD (Synapse-Conda Spark43_fabric); satisfies LangChain Community (>=2.32.5).
   - requests=2.34.2
   - pip>=25.2
-  - r-base=4.4
+  - r-base=4.5.2
   # 1.9.5 restores compatibility with dbplyr 2.6 while retaining Spark 4 support.
   - r-sparklyr=1.9.5
-  - r-devtools=2.4.5
+  - r-devtools=2.4.6
   - cmake<=3.27
   - openjdk=17
   - pip:
-    # Aligned with Fabric Spark 4.3 VHD (Python 3.15): pyarrow 26.0.1 and pandas 3.1.1 satisfy pyspark 4.3.0 and mlflow 3.x.
+    # The OSS tests need PyArrow in addition to the Python 3.15 Fabric base environment.
     - pyarrow==26.0.1
     - pyspark==4.3.0
     - pandas==3.1.1
@@ -32,7 +32,7 @@ dependencies:
     - tqdm
     - ipython
     - pytest-codeblocks
-    - azure-storage-blob==12.19.1
+    - azure-storage-blob==12.31.1
     - jupyter==1.1.0
     - twine
     # MLflow 3.x supports pandas 3.x and pyarrow 26.x required for Python 3.15 wheels.

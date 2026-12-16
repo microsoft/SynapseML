@@ -1,0 +1,19 @@
+steps:
+  # The consuming job must depend on BuildLightGBMArm64Natives and map
+  # lightgbmArm64NativesArtifact from its publishNatives.artifactName output.
+  # An empty name would make DownloadPipelineArtifact fetch every artifact.
+  - bash: |
+      set -euo pipefail
+      if [[ ! "$NATIVES_ARTIFACT" =~ ^lightgbm-linux-aarch64-[1-9][0-9]*$ ]]; then
+        echo "##vso[task.logissue type=error]Unexpected LightGBM ARM64 natives artifact name: '$NATIVES_ARTIFACT'"
+        exit 1
+      fi
+    displayName: 'Check LightGBM Linux ARM64 natives artifact name'
+    env:
+      NATIVES_ARTIFACT: $(lightgbmArm64NativesArtifact)
+  - task: DownloadPipelineArtifact@2
+    displayName: 'Download LightGBM Linux ARM64 natives'
+    inputs:
+      buildType: 'current'
+      artifactName: '$(lightgbmArm64NativesArtifact)'
+      targetPath: '$(Pipeline.Workspace)/lightgbm-linux-aarch64'
