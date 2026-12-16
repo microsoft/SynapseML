@@ -6,14 +6,14 @@ package com.microsoft.azure.synapse.ml.vw
 import com.microsoft.azure.synapse.ml.core.env.{NativeLoader, StreamUtilities}
 import com.microsoft.azure.synapse.ml.core.env.SimulatedArchitecture.withArchitecture
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
-import org.apache.commons.io.IOUtils
+import org.apache.commons.io.{FileUtils, IOUtils}
 import org.apache.spark.ml.linalg.Vectors
 import org.vowpalwabbit.spark.ClusterSpanningTree
 
 import java.io.{File, FileOutputStream}
 import java.lang.reflect.InvocationTargetException
 import java.net.URLClassLoader
-import java.nio.file.{Files, Paths}
+import java.nio.file.Paths
 import java.util.jar.{JarEntry, JarOutputStream}
 
 class VowpalWabbitArmNativeSuite extends TestBase {
@@ -121,12 +121,13 @@ class VowpalWabbitArmNativeSuite extends TestBase {
       assume(System.getProperty("os.name").startsWith("Linux"), "The VW ARM64 build targets Linux")
       trainAndScore()
       sys.env.get("SYNAPSEML_VW_ARM64_NATIVES_DIR").foreach { directory =>
-        val library = Paths.get(directory, "libvw_jni.so").toRealPath()
+        val library = Paths.get(directory, "libvw_jni.so").toRealPath().toFile
         val mapped = StreamUtilities.usingSource(scala.io.Source.fromFile("/proc/self/maps")) { mappings =>
-          mappings.getLines().filter(_.contains("libvw_jni.so")).map(_.split("\\s+", 6).last).toSet
+          // sbt unlinks earlier class loaders' copies, which Linux marks with a trailing " (deleted)".
+          mappings.getLines().filter(_.endsWith("/libvw_jni.so")).map(_.split("\\s+", 6).last).toSet
         }.get
-        assert(mapped.nonEmpty && mapped.forall(path => Files.isSameFile(Paths.get(path), library)),
-          s"Expected the JVM to load $library, found VW mappings: $mapped")
+        assert(mapped.nonEmpty && mapped.forall(path => FileUtils.contentEquals(new File(path), library)),
+          s"Expected every mapped VW library to match $library byte for byte, found VW mappings: $mapped")
       }
     } else {
       withArchitecture("aarch64")(trainAndScore())
