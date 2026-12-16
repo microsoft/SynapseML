@@ -474,6 +474,14 @@ def test_databricks_e2e_uses_fail_open_pr_impact_detection():
     assert any(step.get("displayName") == "Publish Test Results" for step in steps)
 
 
+def test_native_workload_runs_without_fabric_access_but_never_submits_a_job():
+    data = yaml.safe_load(_pipeline_text())
+    jobs = {job.get("job"): job for job in _jobs(data["jobs"])}
+    misc = jobs["UnitTests"]["strategy"]["matrix"]["misc"]["TEST_CLASSES"].split()
+    assert "com.microsoft.azure.synapse.ml.nbtest.FabricNativeProbeSuite" in misc
+    assert "com.microsoft.azure.synapse.ml.nbtest.FabricNativeTests" not in misc
+
+
 def test_fabric_e2e_cleans_stale_artifacts_before_running_tests():
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
