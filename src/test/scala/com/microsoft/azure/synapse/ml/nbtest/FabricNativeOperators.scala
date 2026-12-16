@@ -93,7 +93,8 @@ object FabricNativeOperators {
       .flatten
       .toDF("label", "features")
       .repartition(2)
-    val model = new VowpalWabbitRegressor().fit(train)
+    // Fabric uses dynamic allocation, which Spark rejects for barrier stages (SPARK-24942).
+    val model = new VowpalWabbitRegressor().setUseBarrierExecutionMode(false).fit(train)
     StreamUtilities.using(model.vw) { _ =>
       val statsCount = model.getPerformanceStatistics.count()
       require(statsCount >= 1L && statsCount <= 2L, s"Expected 1-2 VW stats rows, got $statsCount")

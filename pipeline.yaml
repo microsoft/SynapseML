@@ -1388,6 +1388,7 @@ jobs:
           com.microsoft.azure.synapse.ml.io.http.VerifySharedVariable
           com.microsoft.azure.synapse.ml.io.image.VerifyImageUtils
           com.microsoft.azure.synapse.ml.lightgbm.dataset.VerifyDatasetUtils
+          com.microsoft.azure.synapse.ml.nbtest.FabricNativeProbeSuite
           com.microsoft.azure.synapse.ml.nbtest.FabricTestArtifactTrackerSuite
           com.microsoft.azure.synapse.ml.services.CognitiveServiceBaseSuite
           com.microsoft.azure.synapse.ml.services.search.AddDocumentsHeaderPersistenceSuite
