@@ -1,14 +1,13 @@
 # Master branch context
 
-Master is the canonical development branch. Portable fixes land here before
-being merged into the active ports. A matching Spark generation does not make a
-historical release branch active; use the [active scope](../SKILL.md#active-branches).
+`master` is the canonical Spark 3.5 branch. Land portable fixes here before
+the [port sync](branch-spark4-common.md#sync-decisions).
+Do not substitute the historical `spark3.5` branch.
 
 ## Compatibility boundaries
 
-- Read versions from the [target's source files](../SKILL.md#sources-of-truth).
-  Do not import a port's Scala, JDK, Python, or dependency settings merely because
-  they make its tests pass.
+- Check the [target sources](../SKILL.md#sources-of-truth) for Scala 2.12, Python 3.11 and JDK 11.
+  Keep `synapseml_2.12` and the release version without a Spark suffix.
 - Check the JDK used by each setup, compilation, publication, and compatibility
   job. A Java setup template does not control every stage. Shared helpers must
   use APIs supported by the oldest JDK that actually builds them.
@@ -18,13 +17,11 @@ historical release branch active; use the [active scope](../SKILL.md#active-bran
   to codegen, defaults, package exports, and artifact coordinates here too.
   Validate against master's own runtime and Scala version.
 
-## Release validation
+## Runtime and release checks
 
-- Master's own validation covers its primary runtime. Master PRs no longer
-  replay patches onto Spark 4.1 automatically.
-- Validate port changes and resolved syncs on the actual port branch, preserving
-  genuine version-driven resolutions. Pipeline triggers for Spark 4.1 pushes
-  and PRs remain enabled; verify the Azure definition also queues the build.
-- Verify the selected targets and affected suites actually ran. A green matrix
-  can omit a package or test class, and a green master build does not establish
-  compatibility with every active port.
+- Check both Databricks profiles against DBR 14.3.
+  For `FabricE2E`, verify that the workspace uses Fabric Runtime 1.3, not the Spark 4.1 default.
+  The job payload alone does not select the workspace runtime.
+- Apply the [release checks](../SKILL.md#release-checks) to the primary build.
+  Master PRs do not automatically replay patches on Spark 4.1.
+  Verify the affected suites on each target port after the merge.
