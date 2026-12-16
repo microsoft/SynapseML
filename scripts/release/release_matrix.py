@@ -92,11 +92,21 @@ TARGETS: List[Target] = [
     Target("master", "master", "3.5", "3.11", "2.12", None, is_anchor=True),
     Target("spark4.0", "spark4.0", "4.0", "3.12", "2.13", "master"),
     Target("spark4.1", "spark4.1", "4.1", "3.13", "2.13", "spark4.0"),
+    Target("spark4.3", "spark4.3", "4.3", "3.15", "2.13", "spark4.1"),
 ]
 
 TARGETS_BY_KEY = {t.key: t for t in TARGETS}
 # Keep the catalog and its serialized lineage stable for already-approved plans.
 DEFAULT_TARGET_KEYS = ("master", "spark4.1")
+# Targets the GitHub tag workflows prepare. Others ship as separate public
+# OSS Maven plans whose tags are pushed with release_guard.py push-tags.
+WORKFLOW_TARGET_KEYS = ("master", "spark4.0", "spark4.1")
+# Private publisher job suffixes. Targets without publisher jobs are public-only.
+PUBLISHER_SUFFIXES = {
+    "master": {"pip": "py311", "upack": "default"},
+    "spark4.0": {"pip": "py312", "upack": "spark4"},
+    "spark4.1": {"pip": "py313", "upack": "spark41"},
+}
 
 
 def parse_iterations(raw: str, flag: str) -> Dict[str, int]:
@@ -488,6 +498,12 @@ def _derive_plan(
         raise ValueError(f"unknown target(s): {unknown}. Known: {list(TARGETS_BY_KEY)}")
     if len(keys) != len(set(keys)):
         raise ValueError(f"targets must be unique (got {keys!r})")
+    public_only = [key for key in keys if key not in PUBLISHER_SUFFIXES]
+    if public_only and not public:
+        raise ValueError(
+            f"target(s) {public_only} have no private publisher jobs; "
+            "select them only in a public OSS Maven plan"
+        )
     selected = set(keys)
     oss_commits = _commit_bindings(oss_commits, keys, "OSS commits")
     internal_commits = _commit_bindings(internal_commits, keys, "Internal commits")
@@ -569,11 +585,7 @@ def _derive_plan(
                     ("internal", "internal"),
                 )
                 for family in ("pip", "upack")
-                for key, suffixes in (
-                    ("master", {"pip": "py311", "upack": "default"}),
-                    ("spark4.0", {"pip": "py312", "upack": "spark4"}),
-                    ("spark4.1", {"pip": "py313", "upack": "spark41"}),
-                )
+                for key, suffixes in PUBLISHER_SUFFIXES.items()
             },
         },
     )
@@ -935,7 +947,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument(
         "--targets",
         help="Comma-separated selection (default: master,spark4.1). "
-        "Include spark4.0 explicitly when needed.",
+        "Include spark4.0 explicitly when needed; release spark4.3 as a "
+        "separate public OSS Maven plan.",
     )
     p.add_argument(
         "--upack-iteration",

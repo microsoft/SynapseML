@@ -35,9 +35,9 @@ def public_plan(**changes):
 
 
 def test_explicit_three_target_release_cannot_silently_skip_spark40():
-    assert len(guard.full_release("1.1.4", "false", "true").targets) == len(
-        matrix.TARGETS
-    )
+    assert [
+        target.key for target in guard.full_release("1.1.4", "false", "true").targets
+    ] == ["master", "spark4.0", "spark4.1"]
     with pytest.raises(ValueError, match="SKIP_SPARK40"):
         guard.full_release("1.1.4", "true", "true")
 
@@ -596,14 +596,18 @@ def test_notes_require_an_explicit_complete_public_plan():
     partial = public_plan(target_keys=["master"], oss_commits={"master": SHA})
     with pytest.raises(ValueError, match="target"):
         guard.notes_plan(partial, "v1.1.4", SHA, partial.plan_id)
+    follow_on = public_plan(target_keys=["spark4.3"], oss_commits={"spark4.3": SHA})
+    with pytest.raises(ValueError, match="target"):
+        guard.notes_plan(follow_on, "v1.1.4", SHA, follow_on.plan_id)
 
 
 def test_notes_cannot_confuse_public_and_fabric_completion():
+    keys = list(matrix.PUBLISHER_SUFFIXES)
     for options in ({"families": ["upack"]}, {"repositories": ["oss", "internal"]}):
+        options["target_keys"] = keys
+        options["oss_commits"] = {key: SHA for key in keys}
         if "repositories" in options:
-            options["internal_commits"] = {
-                target.key: "b" * 40 for target in matrix.TARGETS
-            }
+            options["internal_commits"] = {key: "b" * 40 for key in keys}
         plan = public_plan(**options)
         with pytest.raises(ValueError):
             guard.notes_plan(plan, "v1.1.4", SHA, plan.plan_id)
