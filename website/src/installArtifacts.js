@@ -1,6 +1,6 @@
-const version = "1.2.0";
+const version = "1.2.1";
 // Update only for an explicitly included and verified Spark 4.0 release.
-const spark40Version = "1.1.3";
+const spark40Version = "1.2.1";
 const pythonPackage = `synapseml==${version}`;
 const repository = "https://mmlspark.blob.core.windows.net/maven";
 
