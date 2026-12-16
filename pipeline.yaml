@@ -185,6 +185,7 @@ jobs:
   steps:
     - task: Cache@2
       displayName: 'Cache LightGBM Linux ARM64 natives'
+      continueOnError: true
       inputs:
         key: 'lightgbm-linux-aarch64 | v1 | tools/native/lightgbm/build-linux.sh | tools/native/lightgbm/build-in-container.sh | tools/native/lightgbm/lightgbmlib-3.3.510-exports.txt'
         path: '$(Build.ArtifactStagingDirectory)/lightgbm-linux-aarch64'
@@ -209,11 +210,16 @@ jobs:
         done
         (cd "$OUT_DIR" && sha256sum -c SHA256SUMS)
       displayName: 'Verify LightGBM Linux ARM64 native libraries'
+    # The name is attempt-scoped so a rerun of this job does not collide with the
+    # artifact an earlier attempt already published.
+    - bash: echo "##vso[task.setvariable variable=artifactName;isOutput=true]lightgbm-linux-aarch64-$(System.JobAttempt)"
+      name: publishNatives
+      displayName: 'Name LightGBM Linux ARM64 natives artifact'
     - task: PublishPipelineArtifact@1
       displayName: 'Publish LightGBM Linux ARM64 natives'
       inputs:
         targetPath: '$(Build.ArtifactStagingDirectory)/lightgbm-linux-aarch64'
-        artifact: 'lightgbm-linux-aarch64'
+        artifact: '$(publishNatives.artifactName)'
 
 - job: Style
   dependsOn: BuildAndCacheSbt
@@ -260,6 +266,8 @@ jobs:
         - BuildAndCacheSbt
         - BuildLightGBMArm64Natives
     condition: and(succeeded(), eq('${{ parameters.publishArtifacts }}', true))
+    variables:
+      lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
     cancelTimeoutInMinutes: 0
     pool:
       vmImage: $(UBUNTU_VERSION)
@@ -315,12 +323,7 @@ jobs:
           inputs:
             targetPath: '$(Build.ArtifactStagingDirectory)/dbc-release-$(System.JobAttempt)'
             artifact: '$(buildDbc.artifactName)'
-      - task: DownloadPipelineArtifact@2
-        displayName: 'Download LightGBM Linux ARM64 natives'
-        inputs:
-          buildType: 'current'
-          artifactName: 'lightgbm-linux-aarch64'
-          targetPath: '$(Pipeline.Workspace)/lightgbm-linux-aarch64'
+      - template: templates/lightgbm_arm64_natives.yml
       - task: MavenAuthenticate@0
         name: mavenAuthPublicPackages
         displayName: Authenticate SynapseML_PublicPackages
@@ -411,7 +414,9 @@ jobs:
         displayName: Publish Badges
 
 - job: DatabricksCPUE2E
-  dependsOn: BuildAndCacheSbt
+  dependsOn:
+    - BuildAndCacheSbt
+    - BuildLightGBMArm64Natives
   displayName: 'Databricks CPU E2E'
   condition: >-
     and(
@@ -428,6 +433,7 @@ jobs:
     MML_ADB_AUTH_TYPE: "aad"
     MML_ADB_WORKSPACE_HOST: "adb-1885762835647850.10.azuredatabricks.net"
     MML_ADB_WORKSPACE_RESOURCE_ID: "/subscriptions/e342c2c0-f844-4b18-9208-52c8c234c30e/resourceGroups/marhamil-mmlspark/providers/Microsoft.Databricks/workspaces/synapseml-build-adb"
+    lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
   strategy:
     matrix:
       databricks-cpu-1:
@@ -444,7 +450,9 @@ jobs:
     - template: templates/databricks_e2e_steps.yml
 
 - job: DatabricksGPUE2E
-  dependsOn: BuildAndCacheSbt
+  dependsOn:
+    - BuildAndCacheSbt
+    - BuildLightGBMArm64Natives
   displayName: 'Databricks GPU E2E'
   condition: >-
     and(
@@ -462,6 +470,7 @@ jobs:
     MML_ADB_AUTH_TYPE: "aad"
     MML_ADB_WORKSPACE_HOST: "adb-1885762835647850.10.azuredatabricks.net"
     MML_ADB_WORKSPACE_RESOURCE_ID: "/subscriptions/e342c2c0-f844-4b18-9208-52c8c234c30e/resourceGroups/marhamil-mmlspark/providers/Microsoft.Databricks/workspaces/synapseml-build-adb"
+    lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
 # The DatabricksRapidsTests suite remains disabled until its existing failures are fixed.
   steps:
     - template: templates/databricks_e2e_steps.yml
@@ -573,6 +582,7 @@ jobs:
   dependsOn:
     - BuildAndCacheSbt
     - FabricTestCertificate
+    - BuildLightGBMArm64Natives
   displayName: 'Fabric E2E'
   # Its failures fail the build. It still runs after a failed certificate fetch,
   # which only warns, so its preflight can fail the build with a clear error.
@@ -591,6 +601,7 @@ jobs:
   variables:
     sempy-integration-certificate: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.certificate'] ]
     fabric-certificate-account: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.account'] ]
+    lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
   steps:
     - template: templates/sbt_cache.yml
     - template: templates/update_cli.yml
@@ -806,6 +817,7 @@ jobs:
       AGENT_USE_NODE24: 'true'
       releaseDbcArtifact: $[ dependencies.Publish.outputs['buildDbc.artifactName'] ]
       releaseBlobArtifact: $[ dependencies.Publish.outputs['publishArtifacts.blobArtifactName'] ]
+      lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
     cancelTimeoutInMinutes: 0
     pool:
       vmImage: $(UBUNTU_VERSION)
@@ -874,12 +886,7 @@ jobs:
           buildType: 'current'
           artifactName: '$(releaseBlobArtifact)'
           targetPath: '$(Build.ArtifactStagingDirectory)/blob-receipt-$(System.JobAttempt)'
-      - task: DownloadPipelineArtifact@2
-        displayName: 'Download LightGBM Linux ARM64 natives'
-        inputs:
-          buildType: 'current'
-          artifactName: 'lightgbm-linux-aarch64'
-          targetPath: '$(Pipeline.Workspace)/lightgbm-linux-aarch64'
+      - template: templates/lightgbm_arm64_natives.yml
       - bash: |
           set -euo pipefail
           if [[ ! "$DBC_ARTIFACT" =~ ^release-dbc-[1-9][0-9]*$ ]]; then
@@ -1177,7 +1184,11 @@ jobs:
     - template: templates/publish_coverage_ado.yml
 
 - job: WebsiteSamplesTests
-  dependsOn: BuildAndCacheSbt
+  dependsOn:
+    - BuildAndCacheSbt
+    - BuildLightGBMArm64Natives
+  variables:
+    lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
   cancelTimeoutInMinutes: 0
   condition: and(succeeded(), eq(variables.runTests, 'True'), eq('${{ parameters.testWebsiteSamples }}', true))
   pool:

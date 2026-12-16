@@ -49,6 +49,10 @@ class LightGBMArmNativeSuite extends TestBase {
       bundledPaths.isEmpty || bundledPaths.length == resourcePaths.length,
       s"Expected either all or none of the ARM64 LightGBM resources on classpath, found: $bundledPaths")
     val hasArm64Bundle = bundledPaths.nonEmpty
+    val bundleRequested = sys.env.get("SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR").exists(_.trim.nonEmpty) ||
+      sys.env.get("SYNAPSEML_REQUIRE_LIGHTGBM_ARM64_NATIVES").exists(_.trim.equalsIgnoreCase("true"))
+    assert(!bundleRequested || hasArm64Bundle,
+      s"ARM64 LightGBM natives were requested but are not on the test classpath at $resourcePaths")
 
     if (NativeLoader.isArm64) {
       if (hasArm64Bundle) {
