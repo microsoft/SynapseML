@@ -387,7 +387,9 @@ def test_sbt_retry_script_referenced_and_exists():
 
 def test_publish_template_repairs_poisoned_cache_before_packaging():
     data = yaml.safe_load(PUBLISH_TPL.read_text())
-    script = data["steps"][0]["inputs"]["inlineScript"]
+    script = next(
+        step for step in data["steps"] if step.get("displayName") == "Publish Artifacts"
+    )["inputs"]["inlineScript"]
     recovery = "SBT_SETUP_MAX_STAGGER_SECONDS=0 bash tools/ci/sbt_retry.sh update"
 
     assert recovery in script
@@ -474,6 +476,14 @@ def test_databricks_e2e_uses_fail_open_pr_impact_detection():
     assert any(step.get("displayName") == "Publish Test Results" for step in steps)
 
 
+def test_native_workload_runs_without_fabric_access_but_never_submits_a_job():
+    data = yaml.safe_load(_pipeline_text())
+    jobs = {job.get("job"): job for job in _jobs(data["jobs"])}
+    misc = jobs["UnitTests"]["strategy"]["matrix"]["misc"]["TEST_CLASSES"].split()
+    assert "com.microsoft.azure.synapse.ml.nbtest.FabricNativeProbeSuite" in misc
+    assert "com.microsoft.azure.synapse.ml.nbtest.FabricNativeTests" not in misc
+
+
 def test_fabric_e2e_cleans_stale_artifacts_before_running_tests():
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
@@ -505,7 +515,8 @@ def test_fabric_e2e_cleans_stale_artifacts_before_running_tests():
     )
     test_command = (
         '"testOnly com.microsoft.azure.synapse.ml.nbtest.FabricSmokeTests '
-        'com.microsoft.azure.synapse.ml.nbtest.FabricNotebookTests"'
+        "com.microsoft.azure.synapse.ml.nbtest.FabricNotebookTests "
+        'com.microsoft.azure.synapse.ml.nbtest.FabricNativeTests"'
     )
     assert script.count("sbt ") == 1
     assert cleanup_command not in script
@@ -591,9 +602,12 @@ def test_fabric_e2e_keeps_key_vault_authentication_while_disabled():
         "sempy-integration-workspace-prefix",
     }
     publish_template = yaml.safe_load(PUBLISH_TPL.read_text())
-    assert publish_template["steps"][0]["env"]["ADO-FEED-TOKEN"] == (
-        "$(ado-feed-token)"
+    publish_step = next(
+        step
+        for step in publish_template["steps"]
+        if step.get("displayName") == "Publish Artifacts"
     )
+    assert publish_step["env"]["ADO-FEED-TOKEN"] == "$(ado-feed-token)"
 
 
 def test_fabric_certificate_is_read_only_on_the_approved_pool():
@@ -665,14 +679,23 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
         "$[ dependencies.FabricTestCertificate.outputs"
         "['fabricCertificate.account'] ]"
     )
-    for consumer in ("FabricE2E", "InternalCompat"):
+    expected_depends_on = {
+        "FabricE2E": [
+            "BuildAndCacheSbt",
+            "FabricTestCertificate",
+            "BuildLightGBMArm64Natives",
+        ],
+        "InternalCompat": ["BuildAndCacheSbt", "FabricTestCertificate"],
+    }
+    for consumer, depends_on in expected_depends_on.items():
         job = jobs[consumer]
-        assert job["dependsOn"] == ["BuildAndCacheSbt", "FabricTestCertificate"]
+        assert job["dependsOn"] == depends_on
         assert job["variables"]["sempy-integration-certificate"] == mapping
     # Fabric E2E takes the account from the same fetch, so the pair always matches.
     assert jobs["FabricE2E"]["variables"] == {
         "sempy-integration-certificate": mapping,
         "fabric-certificate-account": account_mapping,
+        "lightgbmArm64NativesArtifact": NATIVES_ARTIFACT_VAR,
     }
     assert "fabric-certificate-account" not in jobs["InternalCompat"]["variables"]
 
@@ -906,9 +929,13 @@ def test_fabric_preflight_stops_without_certificate_or_account(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Fabric pipeline scripts require Bash")
-@pytest.mark.parametrize("cleanup_exit,e2e_exit", [(0, 0), (17, 0), (0, 23), (None, 0)])
+@pytest.mark.parametrize(
+    "cleanup_exit,e2e_exit,native",
+    [(0, 0, "pass"), (17, 0, "missing"), (0, 23, "failure"), (None, 0, "missing")]
+    + [(0, 0, state) for state in ("missing", "skipped", "failure", "error")],
+)
 def test_fabric_preflight_scripts_preserve_exit_codes_and_evidence(
-    tmp_path, cleanup_exit, e2e_exit
+    tmp_path, cleanup_exit, e2e_exit, native
 ):
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
@@ -927,6 +954,12 @@ if [[ "$*" == *FabricTestCleanup* ]]; then
 else
   rm -f "${prefix}FabricTestCleanup.xml"
   printf '<testsuite/>\\n' > "${prefix}FabricSmokeTests.xml"
+  if [[ "$*" == *FabricNativeTests* && "$NATIVE" != missing ]]; then
+    mkdir -p "$(dirname "$NATIVE_REPORT")"
+    tag=""
+    if [[ "$NATIVE" != pass ]]; then tag="<$NATIVE/>"; fi
+    printf '<testsuite><testcase name="fabric_native_x64.py">%s</testcase></testsuite>\\n' "$tag" > "$NATIVE_REPORT"
+  fi
 fi
 exit "$MOCK_SBT_EXIT"
 """
@@ -937,6 +970,9 @@ exit "$MOCK_SBT_EXIT"
     env = os.environ.copy()
     env["PATH"] = f"{mock_bin}{os.pathsep}{env['PATH']}"
     env["MOCK_REPORTS"] = str(source / "core" / "target" / "test-reports")
+    report = "TEST-com.microsoft.azure.synapse.ml.nbtest.FabricNativeTests.xml"
+    env["NATIVE_REPORT"] = str(source / "target" / "test-reports" / report)
+    env["NATIVE"] = native
     env["INTEGRATION_CERTIFICATE"] = "test-certificate"
     env["INTEGRATION_ACCOUNT"] = "test-admin@test-tenant.onmicrosoft.com"
 
@@ -962,10 +998,12 @@ exit "$MOCK_SBT_EXIT"
         assert cleanup.returncode == cleanup_exit, cleanup.stderr
     if cleanup_exit == 0:
         e2e = run_step("E2E", e2e_exit)
-        assert e2e.returncode == e2e_exit, e2e.stderr
+        expected = e2e_exit or int(native != "pass")
+        assert e2e.returncode == expected, e2e.stderr
     collect = run_step("Collect Fabric E2E evidence", 0)
     assert collect.returncode == 0, collect.stderr
     artifact_root = staging / "fabric-e2e"
+    assert (artifact_root / "test-reports" / report).is_file() == (native != "missing")
     metadata = (artifact_root / "run-metadata.txt").read_text()
     assert "source_version=test-source-sha" in metadata
     if cleanup_exit is None:
@@ -1497,6 +1535,7 @@ def test_release_publication_waits_only_for_enabled_optional_test_jobs():
     dependencies = publish["${{ if eq(parameters.publishRelease, true) }}"]["dependsOn"]
     assert dependencies == [
         "BuildAndCacheSbt",
+        "BuildLightGBMArm64Natives",
         "Style",
         "UnitTests",
         "AIPromptRecovery",
@@ -1522,7 +1561,10 @@ def test_release_publication_waits_only_for_enabled_optional_test_jobs():
     }
     assert required_tests == {"Style", "UnitTests", "AIPromptRecovery", "PythonTests"}
     assert required_tests <= {name for name in dependencies if isinstance(name, str)}
-    assert publish["${{ else }}"]["dependsOn"] == "BuildAndCacheSbt"
+    assert publish["${{ else }}"]["dependsOn"] == [
+        "BuildAndCacheSbt",
+        "BuildLightGBMArm64Natives",
+    ]
     assert "succeeded()" in publish["condition"]
 
 
@@ -1679,3 +1721,85 @@ def test_github_pr_validation_supports_spark40():
     assert "Set up JDK 17" in workflow
     assert "java-version: 17" in workflow
     assert "--add-opens=java.prefs/java.util.prefs=ALL-UNNAMED" in workflow
+
+
+NATIVES_TPL = "templates/lightgbm_arm64_natives.yml"
+NATIVES_ARTIFACT_VAR = (
+    "$[ dependencies.BuildLightGBMArm64Natives.outputs"
+    "['publishNatives.artifactName'] ]"
+)
+NATIVES_DIR = "$(Pipeline.Workspace)/lightgbm-linux-aarch64"
+
+
+def _assert_natives_before(steps, step, template):
+    natives = next(item for item in steps if item.get("template") == template)
+    assert steps.index(natives) < steps.index(step)
+    assert step["env"]["SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR"] == NATIVES_DIR
+    assert step["env"]["SYNAPSEML_REQUIRE_LIGHTGBM_ARM64_NATIVES"] == "true"
+
+
+def test_every_publisher_bundles_lightgbm_arm64_natives():
+    # Every job that runs publishBlob writes the same snapshot coordinate, so any
+    # publisher without the natives could overwrite a bundled jar.
+    jobs = {job["job"]: job for job in _jobs(yaml.safe_load(_pipeline_text())["jobs"])}
+    build = jobs["BuildLightGBMArm64Natives"]
+    cache = next(step for step in build["steps"] if step.get("task") == "Cache@2")
+    assert cache["continueOnError"] is True
+    name_step = next(
+        step for step in build["steps"] if step.get("name") == "publishNatives"
+    )
+    assert "lightgbm-linux-aarch64-$(System.JobAttempt)" in name_step["bash"]
+    publish_natives = next(
+        step
+        for step in build["steps"]
+        if step.get("task") == "PublishPipelineArtifact@1"
+    )
+    assert publish_natives["inputs"]["artifact"] == "$(publishNatives.artifactName)"
+
+    publish = jobs["Publish"]
+    for branch in ("${{ if eq(parameters.publishRelease, true) }}", "${{ else }}"):
+        assert "BuildLightGBMArm64Natives" in publish[branch]["dependsOn"]
+    assert "BuildLightGBMArm64Natives" in jobs["Release"]["dependsOn"]
+    for job_name, step_name in (
+        ("Publish", "Publish Artifacts"),
+        ("Release", "publish python package to pypi"),
+        ("Release", "publish jar package to maven central"),
+    ):
+        job = jobs[job_name]
+        assert job["variables"]["lightgbmArm64NativesArtifact"] == NATIVES_ARTIFACT_VAR
+        step = next(
+            item for item in job["steps"] if item.get("displayName") == step_name
+        )
+        _assert_natives_before(job["steps"], step, NATIVES_TPL)
+
+    template_publishers = [
+        name
+        for name, job in jobs.items()
+        if any(
+            step.get("template")
+            in ("templates/publish.yml", "templates/databricks_e2e_steps.yml")
+            for step in job.get("steps", [])
+        )
+    ]
+    assert {"DatabricksCPUE2E", "DatabricksGPUE2E", "FabricE2E"} <= set(
+        template_publishers
+    )
+    for name in template_publishers:
+        job = jobs[name]
+        assert "BuildLightGBMArm64Natives" in job["dependsOn"], name
+        assert job["variables"]["lightgbmArm64NativesArtifact"] == NATIVES_ARTIFACT_VAR
+
+    publish_steps = yaml.safe_load(PUBLISH_TPL.read_text(encoding="utf-8"))["steps"]
+    blob = next(
+        step for step in publish_steps if step.get("displayName") == "Publish Artifacts"
+    )
+    _assert_natives_before(publish_steps, blob, "lightgbm_arm64_natives.yml")
+
+    natives_steps = yaml.safe_load(
+        (REPO_ROOT / NATIVES_TPL).read_text(encoding="utf-8")
+    )["steps"]
+    check, download = natives_steps
+    assert "^lightgbm-linux-aarch64-[1-9][0-9]*$" in check["bash"]
+    assert download["task"] == "DownloadPipelineArtifact@2"
+    assert download["inputs"]["artifactName"] == "$(lightgbmArm64NativesArtifact)"
+    assert download["inputs"]["targetPath"] == NATIVES_DIR
