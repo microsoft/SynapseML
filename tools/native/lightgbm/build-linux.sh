@@ -36,9 +36,10 @@ docker run --rm --platform "${PLATFORM}" \
   -e LIGHTGBM_COMMIT="${LIGHTGBM_COMMIT}" \
   -e SWIG_VERSION="${SWIG_VERSION}" \
   -e SWIG_SHA256="${SWIG_SHA256}" \
+  -e IMAGE="${IMAGE}" \
   -v "${SCRIPT_DIR}/build-in-container.sh:/build.sh:ro" \
+  -v "${SCRIPT_DIR}/lightgbmlib-3.3.510-exports.txt:/expected-exports.txt:ro" \
   -v "${OUT_DIR}:/out" \
   "${IMAGE}" bash /build.sh
 
-( cd "${OUT_DIR}" && sha256sum lib_lightgbm.so lib_lightgbm_swig.so > SHA256SUMS )
 cat "${OUT_DIR}/BUILD_INFO" "${OUT_DIR}/SHA256SUMS"
