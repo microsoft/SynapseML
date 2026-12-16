@@ -6,7 +6,8 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 sbt core/codegen opencv/codegen \
   'show core/Compile/packageBin' 'show opencv/Compile/packageBin' \
-  'export opencv/Compile/externalDependencyClasspath' | tee "$log"
+  'export opencv/Compile/externalDependencyClasspath' |
+  sed 's/\x1B\[[0-9;]*[a-zA-Z]//g' | tee "$log"
 
 core=$(sed -nE 's/^\[info\] (.*\/synapseml-core_[^/]+\.jar)$/\1/p' "$log")
 opencv=$(sed -nE 's/^\[info\] (.*\/synapseml-opencv_[^/]+\.jar)$/\1/p' "$log")

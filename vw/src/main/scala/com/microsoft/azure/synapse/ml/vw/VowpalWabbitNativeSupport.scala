@@ -23,7 +23,8 @@ private[vw] object VowpalWabbitNativeSupport {
       case error: LinkageError if NativeLoader.isArm64 =>
         throw new UnsupportedOperationException(
           "Vowpal Wabbit is not supported on ARM with the available native library. " +
-            "Install a compatible ARM64 vw_jni library or use x64 compute.", error)
+            "Install a compatible ARM64 libvw_jni.so on java.library.path for the driver and all executors " +
+            "before Spark starts, or use x64 compute.", error)
     }
   }
 
