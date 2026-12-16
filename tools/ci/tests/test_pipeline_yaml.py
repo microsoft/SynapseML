@@ -1314,7 +1314,9 @@ def test_maven_receipt_follows_esrp_publication_and_uses_its_actual_directory():
     data = yaml.safe_load(_pipeline_text())
     release = next(job for job in _jobs(data["jobs"]) if job["job"] == "Release")
     steps = release["steps"]
-    esrp = next(step for step in steps if step.get("task") == "EsrpRelease@9")
+    esrp = next(step for step in steps if step.get("task") == "EsrpRelease@14")
+    assert release["variables"]["AGENT_USE_NODE24"] == "true"
+    assert esrp["inputs"]["contenttype"] == "Maven"
     receipt = next(
         step
         for step in steps
