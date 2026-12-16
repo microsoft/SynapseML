@@ -61,6 +61,42 @@ class VerifyDoubleMLEstimator extends EstimatorFuzzing[DoubleMLEstimator] with F
       Row(false, 0, 48, 0.58, cat)).asJava
     , schema)
 
+  private def singularEstimator: DoubleMLEstimator = new DoubleMLEstimator()
+    .setTreatmentModel(new LogisticRegression())
+    .setTreatmentCol("discount")
+    .setOutcomeModel(new LinearRegression())
+    .setOutcomeCol("price")
+    .setMaxIter(1)
+    .setParallelism(1)
+
+  private def assertInvalidSampleSplitRatio(ratio: Array[Double]): Unit = {
+    val error = intercept[IllegalArgumentException] {
+      singularEstimator.setSampleSplitRatio(ratio).fit(mockDataset)
+    }
+    assert(error.getMessage.contains("sampleSplitRatio"))
+  }
+
+  test("Singular fit rejects an all-zero sample split ratio") {
+    assertInvalidSampleSplitRatio(Array(0.0, 0.0))
+  }
+
+  test("Singular fit rejects a sample split ratio containing zero") {
+    assertInvalidSampleSplitRatio(Array(0.0, 1.0))
+  }
+
+  test("Singular fit rejects a sample split ratio containing infinity") {
+    assertInvalidSampleSplitRatio(Array(Double.PositiveInfinity, 1.0))
+  }
+
+  test("Singular fit rejects a sample split ratio whose sum overflows") {
+    assertInvalidSampleSplitRatio(Array(Double.MaxValue, Double.MaxValue))
+  }
+
+  test("Positive sample split ratios are normalized") {
+    val ratio = singularEstimator.setSampleSplitRatio(Array(2.0, 1.0)).getSampleSplitRatio
+    assert(ratio.sameElements(Array(2.0 / 3.0, 1.0 / 3.0)))
+  }
+
   test("Get treatment effects") {
     val ldml = new DoubleMLEstimator()
       .setTreatmentModel(new LogisticRegression())

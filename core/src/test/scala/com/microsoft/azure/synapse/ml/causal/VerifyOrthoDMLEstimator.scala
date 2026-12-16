@@ -7,6 +7,7 @@ import com.microsoft.azure.synapse.ml.core.test.benchmarks.DatasetUtils._
 import com.microsoft.azure.synapse.ml.core.test.fuzzing.{EstimatorFuzzing, TestObject}
 import org.apache.spark.ml._
 import org.apache.spark.ml.feature.VectorAssembler
+import org.apache.spark.ml.linalg.Vectors
 import org.apache.spark.ml.util.MLReadable
 import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.functions._
@@ -100,6 +101,28 @@ class VerifyOrthoDMLEstimator extends EstimatorFuzzing[OrthoForestDMLEstimator] 
 
     /* Since the sample is 1000, we expect 100%- 5% +/- 1.34%. Setting a safer limit for test case to always pass*/
     assert(samplesInBound > 890 && samplesInBound < 1000)
+  }
+
+  test("Ortho Forest DML rejects a sample split ratio containing zero") {
+    val ortho = new OrthoForestDMLEstimator()
+      .setNumTrees(1)
+      .setTreatmentCol(treatmentCol)
+      .setOutcomeCol(outcomeCol)
+      .setHeterogeneityVecCol(heterogeneityVecCol)
+      .setConfounderVecCol(confounderVecCol)
+      .setMaxDepth(1)
+      .setMinSamplesLeaf(1)
+      .setSampleSplitRatio(Array(0.0, 1.0))
+
+    val data = spark.createDataFrame((0 until 20).map { i =>
+      val x = i.toDouble
+      (x % 2, 2 * x, Vectors.dense(x, x / 2, 1.0), Vectors.dense(x, 1.0))
+    }).toDF(treatmentCol, outcomeCol, heterogeneityVecCol, confounderVecCol)
+
+    val error = intercept[IllegalArgumentException] {
+      ortho.fit(data)
+    }
+    assert(error.getMessage.contains("sampleSplitRatio"))
   }
 
   override def testObjects(): Seq[TestObject[OrthoForestDMLEstimator]] =

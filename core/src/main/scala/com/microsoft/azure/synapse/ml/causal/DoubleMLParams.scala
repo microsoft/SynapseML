@@ -49,10 +49,18 @@ trait DoubleMLParams extends Params
   val sampleSplitRatio = new DoubleArrayParam(
     this,
     "sampleSplitRatio",
-    "Sample split ratio for cross-fitting. Default: [0.5, 0.5].",
+    "Sample split ratio for cross-fitting. Both values must be positive and finite. Default: [0.5, 0.5].",
     split => split.length == 2 && split.forall(_ >= 0)
   )
   def getSampleSplitRatio: Array[Double] = $(sampleSplitRatio).map(v => v / $(sampleSplitRatio).sum)
+
+  private[causal] def validateSampleSplitRatio(): Unit = {
+    val ratio = $(sampleSplitRatio)
+    require(ratio.forall(value => java.lang.Double.isFinite(value) && value > 0),
+      s"sampleSplitRatio must contain two positive finite values, but got ${ratio.mkString("[", ", ", "]")}")
+    require(java.lang.Double.isFinite(ratio.sum),
+      s"sampleSplitRatio values are too large to normalize, got ${ratio.mkString("[", ", ", "]")}")
+  }
 
   /**
    * Set the sample split ratio, default is Array(0.5, 0.5)

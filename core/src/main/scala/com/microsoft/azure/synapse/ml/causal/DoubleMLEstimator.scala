@@ -93,6 +93,7 @@ class DoubleMLEstimator(override val uid: String)
   private def fitSingular(dataset: Dataset[_]): DoubleMLModel = {
     logFit({
       require(getMaxIter > 0, "maxIter should be larger than 0!")
+      validateSampleSplitRatio()
       validateColTypeWithModel(dataset, getTreatmentCol, getTreatmentModel)
       validateColTypeWithModel(dataset, getOutcomeCol, getOutcomeModel)
 
