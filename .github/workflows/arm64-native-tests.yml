@@ -3,7 +3,7 @@ name: ARM64 Native Tests
 on:
   workflow_dispatch:
   pull_request:
-    branches: [ "master", "spark3.5", "spark4.0", "spark4.1", "spark4.3" ]
+    branches: [ "master", "spark4.0", "spark4.1", "spark4.3" ]
     paths:
       - "core/src/main/scala/com/microsoft/azure/synapse/ml/core/env/**"
       - "core/src/test/scala/com/microsoft/azure/synapse/ml/core/env/**"
@@ -55,7 +55,7 @@ jobs:
           )
           cat > "$HOME/.local/bin/sbt" <<EOF
           #!/usr/bin/env bash
-          exec java -Dsbt.version="${SBT_VERSION}" -jar "$HOME/.local/bin/sbt-launch.jar" "\$@"
+          exec java -Xmx4G -Xss2M -Duser.timezone=GMT -Dsbt.version="${SBT_VERSION}" -jar "$HOME/.local/bin/sbt-launch.jar" "\$@"
           EOF
           chmod +x "$HOME/.local/bin/sbt"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -65,7 +65,7 @@ jobs:
       - name: Build LightGBM Linux ARM64 natives
         run: |
           set -euo pipefail
-          uname -m
+          test "$(uname -m)" = aarch64
           OUT_DIR="$RUNNER_TEMP/lightgbm-linux-aarch64"
           bash tools/native/lightgbm/build-linux.sh aarch64 "$OUT_DIR"
           for required in lib_lightgbm.so lib_lightgbm_swig.so SHA256SUMS BUILD_INFO; do
@@ -73,14 +73,21 @@ jobs:
           done
           (cd "$OUT_DIR" && sha256sum -c SHA256SUMS)
 
-      - name: Run ARM64 native Scala tests
+      - name: Test ARM64 natives and verify the packaged LightGBM jar
         env:
-          SBT_OPTS: "-Xmx4G -Xss2M -Duser.timezone=GMT"
           SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: ${{ runner.temp }}/lightgbm-linux-aarch64
           SYNAPSEML_REQUIRE_LIGHTGBM_ARM64_NATIVES: "true"
         run: |
           set -euo pipefail
           sbt \
+            "lightgbm/package" \
             "core/testOnly *NativeLoaderSuite" \
             "opencv/testOnly *OpenCVArmNativeSuite" \
             "lightgbm/testOnly *LightGBMArmNativeSuite"
+          jars=(lightgbm/target/scala-*/synapseml-lightgbm_*.jar)
+          test "${#jars[@]}" -eq 1
+          resources=com/microsoft/ml/lightgbm/linux/aarch64
+          mkdir "$RUNNER_TEMP/packaged"
+          (cd "$RUNNER_TEMP/packaged" && jar xf "$GITHUB_WORKSPACE/${jars[0]}" "$resources/")
+          cd "$RUNNER_TEMP/packaged/$resources"
+          sha256sum -c "$SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR/SHA256SUMS"

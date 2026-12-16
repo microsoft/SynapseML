@@ -3,8 +3,9 @@ import TabItem from '@theme/TabItem';
 import DocTable from "@theme/DocumentationTable";
 
 
-SynapseML's OpenCV stages use OpenCV 4.9 natives that ship for Linux x64 and ARM64, macOS
-x64 and ARM64, and Windows x64. On Linux they need glibc 2.29 or later.
+SynapseML uses OpenCV 4.9 on Linux and macOS (x64 and ARM64) and on Windows (x64).
+Linux x64 requires glibc 2.29 and GLIBCXX_3.4.26 or later.
+Linux ARM64 requires glibc 2.27 and GLIBCXX_3.4.22 or later.
 
 
 ## ImageTransformer

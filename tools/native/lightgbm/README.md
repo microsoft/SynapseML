@@ -58,10 +58,10 @@ than building on a native ARM64 host.
 
 ```bash
 # Build Linux ARM64 natives
-tools/native/lightgbm/build-linux.sh aarch64 <output-dir>
+bash tools/native/lightgbm/build-linux.sh aarch64 <output-dir>
 
 # Optional: build Linux x86_64 natives for toolchain/JNI parity verification
-tools/native/lightgbm/build-linux.sh x86_64 <output-dir>
+bash tools/native/lightgbm/build-linux.sh x86_64 <output-dir>
 ```
 
 ## SBT packaging environment variables

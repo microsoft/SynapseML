@@ -297,11 +297,11 @@ the bundled native is CPU-only and identifies the custom-library configuration r
 
 #### Linux ARM64 (aarch64)
 
-The `synapseml-lightgbm` jar includes CPU natives for Linux ARM64, so LightGBM trains and
-scores on ARM64 Spark clusters without extra setup. The ARM64 natives are built from the
-same LightGBM source as the x64 natives in `lightgbmlib` 3.3.510 and need glibc 2.28 or
-later plus the GNU OpenMP runtime (`libgomp.so.1`), the same as on x64. Windows and macOS
-on ARM64 are not supported; on those hosts, use x64 compute.
+The published `synapseml-lightgbm` jar includes CPU libraries for training and prediction
+on Linux ARM64. These libraries match the native interface of `lightgbmlib` 3.3.510.
+Install glibc 2.28 or later and the GNU OpenMP runtime (`libgomp.so.1`) on each node.
+Local builds omit the ARM64 libraries unless you set `SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR`.
+On Windows or macOS, use x64 compute for LightGBM.
 
 ### Architecture
 

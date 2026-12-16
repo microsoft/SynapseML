@@ -12,7 +12,6 @@ import java.io.FileNotFoundException
 import java.util.Locale
 
 import org.apache.spark.ml.linalg.Vectors
-import org.apache.spark.sql.DataFrame
 
 class LightGBMArmNativeSuite extends TestBase {
   private def arm64ResourcePrefix: Option[String] = {
@@ -34,10 +33,20 @@ class LightGBMArmNativeSuite extends TestBase {
     arm64ResourcePrefix.toSeq.flatMap(prefix => libs.map(prefix + _))
   }
 
-  private def fitAndVerify(data: DataFrame): Unit = {
-    val model = new LightGBMRegressor().setNumIterations(1).setNumThreads(1).setNumTasks(1)
-      .fit(data.repartition(1))
-    assert(model.transform(data).select("prediction").collect().length == 2)
+  // Uses enough rows for LightGBM to split, so the native tree-building code runs.
+  private def fitAndVerify(): Unit = {
+    import spark.implicits._
+    val train = (0 until 200).map { i =>
+      val x = i / 200.0
+      (if (x > 0.5) 1.0 else 0.0, Vectors.dense(x))
+    }.toDF("label", "features")
+    val model = new LightGBMRegressor().setNumIterations(5).setNumThreads(1).setNumTasks(1)
+      .fit(train.repartition(1))
+    val probe = Seq((0.0, Vectors.dense(0.1)), (1.0, Vectors.dense(0.9))).toDF("label", "features")
+    val predictions = model.transform(probe).orderBy("label").select("prediction").as[Double].collect()
+    assert(predictions.length == 2)
+    assert(predictions(1) > predictions(0) + 0.1,
+      s"Expected the trained model to separate low and high inputs, got ${predictions.toSeq}")
   }
 
   test("ARM native loading matches bundled resources without breaking x64 training") {
@@ -56,7 +65,7 @@ class LightGBMArmNativeSuite extends TestBase {
 
     if (NativeLoader.isArm64) {
       if (hasArm64Bundle) {
-        fitAndVerify(data)
+        fitAndVerify()
       } else {
         val error = intercept[UnsupportedOperationException] {
           new LightGBMRegressor().fit(data)
@@ -80,7 +89,7 @@ class LightGBMArmNativeSuite extends TestBase {
         assert(error.getMessage.contains("x64 compute"))
         assert(error.getCause.isInstanceOf[FileNotFoundException])
       }
-      fitAndVerify(data)
+      fitAndVerify()
     }
   }
 }
