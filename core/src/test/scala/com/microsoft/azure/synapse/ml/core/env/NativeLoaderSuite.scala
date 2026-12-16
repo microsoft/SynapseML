@@ -18,6 +18,8 @@ class NativeLoaderSuite extends TestBase {
     }
     for ((os, prefix) <- platforms) {
       assert(NativeLoader.getResourcesPath("/native", os, true) == s"/native/$prefix/aarch64/")
+      assert(NativeLoader.getResourcesPath("/native", os, true, "ARMv8") == s"/native/$prefix/ARMv8/")
+      assert(NativeLoader.getResourcesPath("/native", os, false, "ARMv8") == s"/native/$prefix/x86_64/")
     }
   }
 

@@ -30,6 +30,7 @@ public class NativeLoader implements Serializable {
 
     // Tests simulate another os.arch on the calling thread instead of changing JVM-wide properties.
     private static final ThreadLocal<String> architectureOverride = new ThreadLocal<>();
+    private static final String DEFAULT_ARM64_DIRECTORY = "aarch64";
 
     private final String resourcesPath;
     private final String componentName;
@@ -50,7 +51,16 @@ public class NativeLoader implements Serializable {
     }
 
     public NativeLoader(String topLevelResourcesPath, String componentName) {
-        this.resourcesPath = getResourcesPath(topLevelResourcesPath);
+        this(topLevelResourcesPath, componentName, DEFAULT_ARM64_DIRECTORY);
+    }
+
+    /**
+     * @param arm64Directory the per-OS directory holding ARM64 natives, for jars that do not use "aarch64"
+     *                       (for example, openpnp OpenCV uses "ARMv8")
+     */
+    public NativeLoader(String topLevelResourcesPath, String componentName, String arm64Directory) {
+        this.resourcesPath = getResourcesPath(
+                topLevelResourcesPath, System.getProperty("os.name"), isArm64(), arm64Directory);
         this.componentName = componentName;
     }
 
@@ -95,10 +105,20 @@ public class NativeLoader implements Serializable {
 
     private UnsupportedOperationException unsupportedOnArm(String libName, Throwable cause,
                                                            UnsatisfiedLinkError systemLibraryError) {
-        UnsupportedOperationException error = new UnsupportedOperationException(String.format(
-                "%s is not supported on ARM with the available native library %s. " +
-                "Install a compatible ARM64 native library or use x64 compute. Resource path: %s",
-                componentName, libName, resourcesPath), cause);
+        String message;
+        if (cause instanceof FileNotFoundException) {
+            message = String.format(
+                    "%s is not supported on ARM with the available native library %s. " +
+                    "Install a compatible ARM64 native library or use x64 compute. Resource path: %s",
+                    componentName, libName, resourcesPath);
+        } else {
+            // The bundled ARM64 library exists, so a load failure usually means a missing system library.
+            message = String.format(
+                    "%s could not load its ARM64 native library %s from %s: %s. " +
+                    "Install the system libraries it requires or use x64 compute.",
+                    componentName, libName, resourcesPath, cause.getMessage());
+        }
+        UnsupportedOperationException error = new UnsupportedOperationException(message, cause);
         // Keep the java.library.path failure, which explains why an installed library was not used.
         error.addSuppressed(systemLibraryError);
         return error;
@@ -149,9 +169,14 @@ public class NativeLoader implements Serializable {
     }
 
     static String getResourcesPath(String topLevelResourcesPath, String osName, boolean arm64) {
+        return getResourcesPath(topLevelResourcesPath, osName, arm64, DEFAULT_ARM64_DIRECTORY);
+    }
+
+    static String getResourcesPath(String topLevelResourcesPath, String osName, boolean arm64,
+                                   String arm64Directory) {
         String sep = "/";
         String OS = osName.toLowerCase(Locale.ROOT);
-        String architecture = arm64 ? "aarch64" : "x86_64";
+        String architecture = arm64 ? arm64Directory : "x86_64";
         String resourcePrefix = topLevelResourcesPath + sep + "%s" + sep;
         if (OS.contains("linux")) {
             return String.format(resourcePrefix, "linux/" + architecture);
