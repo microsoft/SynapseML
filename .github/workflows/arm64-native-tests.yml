@@ -1,0 +1,85 @@
+name: ARM64 Native Tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [ "master", "spark3.5", "spark4.0", "spark4.1", "spark4.3" ]
+    paths:
+      - "core/src/main/scala/com/microsoft/azure/synapse/ml/core/env/**"
+      - "core/src/test/scala/com/microsoft/azure/synapse/ml/core/env/**"
+      - "lightgbm/**"
+      - "opencv/**"
+      - "tools/native/**"
+      - "build.sbt"
+      - "**/build.sbt"
+      - "project/**"
+      - ".github/workflows/arm64-native-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm64-native-tests:
+    name: Build & Test Linux ARM64 Natives
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 11
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 11
+          cache: sbt
+
+      - name: Install sbt
+        run: |
+          set -euo pipefail
+          SBT_VERSION="$(sed -n 's/^sbt.version *= *//p' project/build.properties | tr -d ' ')"
+          mkdir -p "$HOME/.local/bin"
+          curl --fail --show-error --location --retry 3 --retry-all-errors \
+            --output "$HOME/.local/bin/sbt-launch.jar" \
+            "https://repo1.maven.org/maven2/org/scala-sbt/sbt-launch/${SBT_VERSION}/sbt-launch-${SBT_VERSION}.jar"
+          (
+            cd "$HOME/.local/bin"
+            sha256sum --check --strict "$GITHUB_WORKSPACE/project/sbt-launch.sha256"
+          )
+          cat > "$HOME/.local/bin/sbt" <<EOF
+          #!/usr/bin/env bash
+          exec java -Dsbt.version="${SBT_VERSION}" -jar "$HOME/.local/bin/sbt-launch.jar" "\$@"
+          EOF
+          chmod +x "$HOME/.local/bin/sbt"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          sbt sbtVersion
+
+      - name: Build LightGBM Linux ARM64 natives
+        run: |
+          set -euo pipefail
+          uname -m
+          OUT_DIR="$RUNNER_TEMP/lightgbm-linux-aarch64"
+          bash tools/native/lightgbm/build-linux.sh aarch64 "$OUT_DIR"
+          for required in lib_lightgbm.so lib_lightgbm_swig.so SHA256SUMS BUILD_INFO; do
+            test -s "$OUT_DIR/$required"
+          done
+          (cd "$OUT_DIR" && sha256sum -c SHA256SUMS)
+
+      - name: Run ARM64 native Scala tests
+        env:
+          SBT_OPTS: "-Xmx4G -Xss2M -Duser.timezone=GMT"
+          SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: ${{ runner.temp }}/lightgbm-linux-aarch64
+        run: |
+          set -euo pipefail
+          sbt \
+            "core/testOnly *NativeLoaderSuite" \
+            "opencv/testOnly *OpenCVArmNativeSuite" \
+            "lightgbm/testOnly *LightGBMArmNativeSuite"

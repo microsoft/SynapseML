@@ -1503,6 +1503,7 @@ def test_release_publication_waits_only_for_enabled_optional_test_jobs():
     dependencies = publish["${{ if eq(parameters.publishRelease, true) }}"]["dependsOn"]
     assert dependencies == [
         "BuildAndCacheSbt",
+        "BuildLightGBMArm64Natives",
         "Style",
         "UnitTests",
         "AIPromptRecovery",
@@ -1528,7 +1529,10 @@ def test_release_publication_waits_only_for_enabled_optional_test_jobs():
     }
     assert required_tests == {"Style", "UnitTests", "AIPromptRecovery", "PythonTests"}
     assert required_tests <= {name for name in dependencies if isinstance(name, str)}
-    assert publish["${{ else }}"]["dependsOn"] == "BuildAndCacheSbt"
+    assert publish["${{ else }}"]["dependsOn"] == [
+        "BuildAndCacheSbt",
+        "BuildLightGBMArm64Natives",
+    ]
     assert "succeeded()" in publish["condition"]
 
 
@@ -1632,3 +1636,35 @@ def test_every_sbt_running_job_waits_for_the_prewarm_cache():
         ):
             offenders.append(job.get("job"))
     assert not offenders, f"sbt jobs missing required cache gate: {offenders}"
+
+
+def test_publish_and_release_require_lightgbm_arm64_natives():
+    jobs = {job["job"]: job for job in _jobs(yaml.safe_load(_pipeline_text())["jobs"])}
+    assert "BuildLightGBMArm64Natives" in jobs
+
+    publish = jobs["Publish"]
+    for branch in ("${{ if eq(parameters.publishRelease, true) }}", "${{ else }}"):
+        assert "BuildLightGBMArm64Natives" in publish[branch]["dependsOn"]
+    assert "BuildLightGBMArm64Natives" in jobs["Release"]["dependsOn"]
+
+    for job_name, step_name in (
+        ("Publish", "Publish Artifacts"),
+        ("Release", "publish python package to pypi"),
+        ("Release", "publish jar package to maven central"),
+    ):
+        job = jobs[job_name]
+        download = next(
+            step
+            for step in job["steps"]
+            if step.get("task") == "DownloadPipelineArtifact@2"
+            and step.get("inputs", {}).get("artifactName") == "lightgbm-linux-aarch64"
+        )
+        step = next(
+            item for item in job["steps"] if item.get("displayName") == step_name
+        )
+        assert job["steps"].index(download) < job["steps"].index(step)
+        assert (
+            step["env"]["SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR"]
+            == download["inputs"]["targetPath"]
+        )
+        assert step["env"]["SYNAPSEML_REQUIRE_LIGHTGBM_ARM64_NATIVES"] == "true"
