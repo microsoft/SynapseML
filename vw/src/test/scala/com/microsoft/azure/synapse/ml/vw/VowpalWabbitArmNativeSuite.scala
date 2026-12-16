@@ -8,10 +8,12 @@ import com.microsoft.azure.synapse.ml.core.env.SimulatedArchitecture.withArchite
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
 import org.apache.commons.io.IOUtils
 import org.apache.spark.ml.linalg.Vectors
-import org.vowpalwabbit.spark.VowpalWabbitNative
+import org.vowpalwabbit.spark.ClusterSpanningTree
 
 import java.io.{File, FileOutputStream}
+import java.lang.reflect.InvocationTargetException
 import java.net.URLClassLoader
+import java.nio.file.{Files, Paths}
 import java.util.jar.{JarEntry, JarOutputStream}
 
 class VowpalWabbitArmNativeSuite extends TestBase {
@@ -44,32 +46,43 @@ class VowpalWabbitArmNativeSuite extends TestBase {
     }
   }
 
-  test("a real failed VW initializer remains actionable on repeated ARM calls") {
+  test("a missing VW library remains actionable when the ARM coordinator starts repeatedly") {
     val jarFile = File.createTempFile("vw-missing-native", ".jar")
+    val coordinator = classOf[VowpalWabbitClusterUtil]
+    val isolatedNames = Set(classOf[common.Native].getName, classOf[ClusterSpanningTree].getName, coordinator.getName)
     try {
       StreamUtilities.using(new JarOutputStream(new FileOutputStream(jarFile))) { output =>
-        output.putNextEntry(new JarEntry("common/Native.class"))
-        StreamUtilities.using(classOf[VowpalWabbitNative].getResourceAsStream("/common/Native.class")) { input =>
-          IOUtils.copy(input, output)
-        }.get
-        output.closeEntry()
+        isolatedNames.foreach { name =>
+          val entry = name.replace('.', '/') + ".class"
+          output.putNextEntry(new JarEntry(entry))
+          StreamUtilities.using(coordinator.getResourceAsStream("/" + entry)) { input =>
+            IOUtils.copy(input, output)
+          }.get
+          output.closeEntry()
+        }
       }.get
-      // The system loader's parent is the extension loader on Java 8 and the platform loader on Java 9+.
-      val loader = new URLClassLoader(Array(jarFile.toURI.toURL), ClassLoader.getSystemClassLoader.getParent) {
+      // Share Spark and the architecture override, but never reuse an initialized JNI class.
+      val parent = new ClassLoader(coordinator.getClassLoader) {
+        override protected def loadClass(name: String, resolve: Boolean): Class[_] = {
+          if (isolatedNames(name)) throw new ClassNotFoundException(name)
+          super.loadClass(name, resolve)
+        }
+      }
+      val loader = new URLClassLoader(Array(jarFile.toURI.toURL), parent) {
         override protected def findLibrary(name: String): String = jarFile.getAbsolutePath + ".missing"
       }
       StreamUtilities.using(loader) { isolated =>
-        val nativeClass = Class.forName("common.Native", false, isolated)
+        val constructor = isolated.loadClass(coordinator.getName).getConstructor(java.lang.Boolean.TYPE)
         withArchitecture("aarch64") {
-          val first = intercept[UnsupportedOperationException] {
-            VowpalWabbitNativeSupport.withNativeSupport(nativeClass.getMethod("load").invoke(nativeClass))
+          Seq(classOf[ExceptionInInitializerError], classOf[NoClassDefFoundError]).foreach { expected =>
+            val error = intercept[InvocationTargetException] {
+              constructor.newInstance(java.lang.Boolean.TRUE)
+            }.getCause
+            assert(error.isInstanceOf[UnsupportedOperationException])
+            assert(expected.isInstance(error.getCause))
+            assert(error.getMessage.contains("libvw_jni.so"))
+            assert(error.getMessage.contains("java.library.path"))
           }
-          assert(first.getCause.isInstanceOf[ExceptionInInitializerError])
-          val repeated = intercept[UnsupportedOperationException] {
-            VowpalWabbitNativeSupport.withNativeSupport(nativeClass.getMethod("load").invoke(nativeClass))
-          }
-          assert(repeated.getCause.isInstanceOf[NoClassDefFoundError])
-          assert(repeated.getMessage.contains("x64 compute"))
         }
       }.get
     } finally {
@@ -87,14 +100,15 @@ class VowpalWabbitArmNativeSuite extends TestBase {
     }
   }
 
-  test("ARM training and progressive prediction use the host native library") {
+  test("ARM distributed training and progressive prediction use the host native library") {
     import spark.implicits._
     val data = Seq.fill(16)(Seq((0.0, Vectors.dense(0.0)), (1.0, Vectors.dense(1.0))))
       .flatten.toDF("label", "features")
     val progressiveData = Seq("1 |a 1:1").toDF("input")
     def trainAndScore(): Unit = {
-      val model = new VowpalWabbitRegressor().fit(data.repartition(1))
+      val model = new VowpalWabbitRegressor().fit(data.repartition(2))
       StreamUtilities.using(model.vw) { _ =>
+        assert(model.getPerformanceStatistics.count() == 2)
         val predictions = model.transform(data).select("prediction").as[Double].collect()
         assert(predictions.length == 32)
         assert(predictions.forall(java.lang.Double.isFinite))
@@ -107,11 +121,12 @@ class VowpalWabbitArmNativeSuite extends TestBase {
       assume(System.getProperty("os.name").startsWith("Linux"), "The VW ARM64 build targets Linux")
       trainAndScore()
       sys.env.get("SYNAPSEML_VW_ARM64_NATIVES_DIR").foreach { directory =>
-        val library = new File(directory, "libvw_jni.so").getCanonicalPath
-        val loaded = StreamUtilities.usingSource(scala.io.Source.fromFile("/proc/self/maps")) { mappings =>
-          mappings.getLines().exists(_.endsWith(library))
+        val library = Paths.get(directory, "libvw_jni.so").toRealPath()
+        val mapped = StreamUtilities.usingSource(scala.io.Source.fromFile("/proc/self/maps")) { mappings =>
+          mappings.getLines().filter(_.contains("libvw_jni.so")).map(_.split("\\s+", 6).last).toSet
         }.get
-        assert(loaded, s"Expected the JVM to load $library")
+        assert(mapped.nonEmpty && mapped.forall(path => Files.isSameFile(Paths.get(path), library)),
+          s"Expected the JVM to load $library, found VW mappings: $mapped")
       }
     } else {
       withArchitecture("aarch64")(trainAndScore())

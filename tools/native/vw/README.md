@@ -33,8 +33,10 @@ set these options before you start Spark:
 --conf spark.executor.extraLibraryPath=/opt/vw/lib
 ```
 
-These options do not copy files to the nodes. Keep other required library
-paths when you configure an existing cluster. Linux x64 needs no change.
+These options do not copy files to the nodes. If the JVM has an explicit
+`-Djava.library.path`, add the directory to that path without removing existing
+entries. A notebook cannot change the search path after the driver JVM starts.
+Linux x64 needs no change.
 
 To test a local build on ARM64, use the JDK for the target branch:
 
