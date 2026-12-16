@@ -38,6 +38,27 @@ td { color: red; }
     )
 
 
+@pytest.mark.parametrize(
+    "example",
+    [
+        '    css = "<style>td { color: red; }</style>"',
+        '\t<img style="width: 50%">',
+        '- ~~~html\n  <b style="color: red">text</b>\n  ~~~',
+        '> ~~~html\n> <img style="width: 50%">\n> ~~~~',
+        "> 1. ```html\n>    <style>td { color: red; }</style>\n>    ```",
+    ],
+)
+def test_website_preserves_indented_and_nested_code(example):
+    assert strip_html_styles(example + '\n\n<img style="float: left"/>') == (
+        example + "\n\n<img />"
+    )
+
+
+def test_indentation_in_html_output_is_not_markdown_code():
+    output = '    <p style="color: red">Example</p>'
+    assert strip_html_styles(output, markdown=False) == "    <p >Example</p>"
+
+
 def test_ci_cognitive_samples_keep_key_auth_and_use_central_region():
     markdown = """```python
 cognitiveKey = os.environ.get("COGNITIVE_API_KEY", getSecret("cognitive-api-key"))

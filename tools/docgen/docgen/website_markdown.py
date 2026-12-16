@@ -5,15 +5,23 @@ import re
 
 
 _QUOTED = r"""(?:"[^"]*"|'[^']*')"""
-# Consume Markdown examples before matching any HTML inside them.
-_MARKUP = re.compile(
-    r"^ {0,3}(?P<fence>(?P<marker>[`~])(?P=marker){2,})[^\n]*\n"
-    r".*?(?:^ {0,3}(?P=fence)(?P=marker)*[ \t]*$|\Z)"
-    r"|(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
-    r"|<!--.*?-->"
+_HTML = re.compile(
+    r"<!--.*?-->"
     r"|(?P<css><style(?=[\s>])[^>]*>.*?</style\s*>)"
     rf"""|(?P<tag><[a-z](?:[^<>"']|{_QUOTED})*>)""",
-    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    re.IGNORECASE | re.DOTALL,
+)
+# List markers occur on the opening line. Quotes can prefix every line.
+_CONTAINERS = r"(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])))*"
+_QUOTES = r"(?:[ \t]*>)*"
+_MARKDOWN = re.compile(
+    rf"^{_CONTAINERS}[ \t]*"
+    r"(?P<fence>(?P<marker>[`~])(?P=marker){2,})[^\n]*\n"
+    rf".*?(?:^{_QUOTES}[ \t]*(?P=fence)(?P=marker)*[ \t]*$|\Z)"
+    rf"|^{_QUOTES}(?: {{4}}| {{0,3}}\t)[^\n]*"
+    r"|(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
+    rf"|{_HTML.pattern}",
+    _HTML.flags | re.MULTILINE,
 )
 _ATTRIBUTE = re.compile(
     rf"(?P<style>(?<=\s)style\s*=\s*{_QUOTED})|{_QUOTED}",
@@ -21,7 +29,7 @@ _ATTRIBUTE = re.compile(
 )
 
 
-def strip_html_styles(markdown):
+def strip_html_styles(text, *, markdown=True):
     """Remove CSS from rendered HTML without rewriting code or other attributes."""
 
     def clean(match):
@@ -31,4 +39,5 @@ def strip_html_styles(markdown):
             return _ATTRIBUTE.sub(lambda m: "" if m["style"] else m[0], match[0])
         return match[0]
 
-    return _MARKUP.sub(clean, markdown)
+    markup = _MARKDOWN if markdown else _HTML
+    return markup.sub(clean, text)

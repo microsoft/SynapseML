@@ -43,7 +43,9 @@ class WebsiteChannel(ParallelChannel):
                 for output in cell.get("outputs", []):
                     data = output.get("data", {})
                     if "text/html" in data:
-                        data["text/html"] = strip_html_styles(data["text/html"])
+                        data["text/html"] = strip_html_styles(
+                            data["text/html"], markdown=False
+                        )
 
             markdown, _ = MarkdownExporter().from_notebook_node(parsed)
             title = basename(input_file).replace(".ipynb", "")
