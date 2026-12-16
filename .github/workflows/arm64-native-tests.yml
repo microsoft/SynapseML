@@ -7,6 +7,7 @@ on:
     paths:
       - "core/src/main/scala/com/microsoft/azure/synapse/ml/core/env/**"
       - "core/src/test/scala/com/microsoft/azure/synapse/ml/core/env/**"
+      - "deep-learning/**"
       - "lightgbm/**"
       - "opencv/**"
       - "tools/native/**"
@@ -82,6 +83,7 @@ jobs:
           sbt \
             "lightgbm/package" \
             "core/testOnly *NativeLoaderSuite" \
+            "deepLearning/testOnly *ONNXArmNativeSuite" \
             "opencv/testOnly *OpenCVArmNativeSuite" \
             "lightgbm/testOnly *LightGBMArmNativeSuite"
           jars=(lightgbm/target/scala-*/synapseml-lightgbm_*.jar)
@@ -91,3 +93,8 @@ jobs:
           (cd "$RUNNER_TEMP/packaged" && jar xf "$GITHUB_WORKSPACE/${jars[0]}" "$resources/")
           cd "$RUNNER_TEMP/packaged/$resources"
           sha256sum -c "$SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR/SHA256SUMS"
+
+      - name: Reject invalid bundles and check incremental packaging without natives
+        env:
+          SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: ${{ runner.temp }}/lightgbm-linux-aarch64
+        run: bash tools/native/lightgbm/test-packaging.sh
