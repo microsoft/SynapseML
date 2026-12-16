@@ -97,4 +97,4 @@ jobs:
       - name: Reject invalid bundles and check incremental packaging without natives
         env:
           SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: ${{ runner.temp }}/lightgbm-linux-aarch64
-        run: bash tools/native/lightgbm/test-packaging.sh
+        run: bash tools/native/lightgbm/test-packaging.sh lightgbm/target/scala-*/synapseml-lightgbm_*.jar
