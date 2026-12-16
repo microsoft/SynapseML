@@ -33,6 +33,16 @@ function read(...segments) {
   return fs.readFileSync(path.join(repoRoot, ...segments), "utf8");
 }
 
+test("Binder opens the notebook directory on each documented runtime tag", () => {
+  const readme = read("README.md");
+  for (const {releaseTag} of artifacts) {
+    assert.ok(
+      readme.includes(`https://mybinder.org/v2/gh/microsoft/SynapseML/${releaseTag}?labpath=docs`),
+      `missing Binder launcher for ${releaseTag}`,
+    );
+  }
+});
+
 const versionedRSetup = read(
   "website", "versioned_docs", `version-${currentVersion}`, "Reference", "R Setup.md",
 );

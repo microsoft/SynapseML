@@ -7,12 +7,35 @@ from pathlib import Path
 
 import pytest
 
+from tools.docgen.docgen.website_markdown import strip_html_styles
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location(
     "website_doctest", REPO_ROOT / "website" / "doctest.py"
 )
 WEBSITE_DOCTEST = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(WEBSITE_DOCTEST)
+
+
+def test_website_keeps_code_and_strips_only_rendered_html_styles():
+    code = '''```python
+plt.plot(x, y, color="red", linestyle="--")
+html = '<img style="width: 50%">'
+css = """<style>td { color: red; }</style>"""
+```
+~~~html
+<span style="color: red">example</span>
+~~~
+Inline `<b style="color: red">` and style="plain text".
+'''
+    rendered = """<style>
+td { color: red; }
+</style>
+<img data-style="keep" alt="x > y" style="width: 50%"/>
+<p style='color: red'>Example</p>"""
+    assert strip_html_styles(code + rendered) == (
+        code + '\n<img data-style="keep" alt="x > y" />\n<p >Example</p>'
+    )
 
 
 def test_ci_cognitive_samples_keep_key_auth_and_use_central_region():
