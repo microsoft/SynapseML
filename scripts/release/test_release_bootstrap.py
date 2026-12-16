@@ -90,7 +90,7 @@ def candidates(tmp_path, monkeypatch, website_run):
     git(repo, "commit", "-m", "base")
     base = git(repo, "rev-parse", "HEAD")
     commits = {}
-    for target in matrix.TARGETS:
+    for target in map(matrix.TARGETS_BY_KEY.get, matrix.WORKFLOW_TARGET_KEYS):
         git(repo, "checkout", "-B", target.key, base)
         git(repo, "push", "origin", "HEAD:refs/heads/" + target.key)
         branch = bootstrap.candidate_branch("1.2.0", target.key)
