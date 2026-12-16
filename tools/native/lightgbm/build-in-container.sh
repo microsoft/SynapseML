@@ -38,13 +38,20 @@ git submodule update -q --init --recursive
 mkdir build
 cd build
 # CMake 4 rejects the old minimum version declared by this LightGBM revision.
-cmake -DUSE_SWIG=ON -DSWIG_EXECUTABLE=/opt/swig/bin/swig -DCMAKE_POLICY_VERSION_MINIMUM=3.5 .. >/dev/null
+# Skipping the build RPATH keeps build-tree search paths out of the shipped libraries.
+cmake -DUSE_SWIG=ON -DSWIG_EXECUTABLE=/opt/swig/bin/swig -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+  -DCMAKE_SKIP_BUILD_RPATH=ON .. >/dev/null
 make -j"$(nproc)" _lightgbm _lightgbm_swig >/dev/null
 
 cd /src
 objdump -T lib_lightgbm.so > objdump.log
 objdump -T lib_lightgbm_swig.so >> objdump.log
 python3 helpers/check_dynamic_dependencies.py objdump.log
+
+if readelf -d lib_lightgbm.so lib_lightgbm_swig.so | grep -E '\((RPATH|RUNPATH)\)'; then
+  echo "Native libraries must not embed library search paths." >&2
+  exit 1
+fi
 
 # The lightgbmlib Java classes bind to these exact exports, so any difference breaks the JNI contract.
 {
