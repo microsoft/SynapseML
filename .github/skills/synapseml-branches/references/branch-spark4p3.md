@@ -62,7 +62,13 @@ Treat non-version-specific fixes as candidates for master, Spark 4.0, and Spark 
     Check both the production jar and a model that makes distinct predictions.
   - OpenCV `4.9.0-0` uses the `ARMv8` resource directory, not `aarch64`.
     Check the VHD for an older OpenCV jar before you diagnose loader failures.
-  - `vw-jni:9.3.0` does not include Linux ARM64 libraries.
+  - `vw-jni:9.3.0` does not include a Linux ARM64 library.
+    [Build the matching library](../../../../tools/native/vw/README.md)
+    and install it on the driver and executors before Spark starts.
+    Verify the loaded path and predictions with `VowpalWabbitArmNativeSuite`.
+  - Run `sbt codegen verifyPythonPackaging` in that order on a clean checkout.
+    The full generator creates the parent directories for the Python package.
+    Check `ImageTransformer` persistence with the port's Python and runtime JDK.
 - Petastorm's local and worker-side compatibility paths are shared Spark 4
   requirements, not an interpreter-specific workaround.
 - SAR uses `Seq[Row]` affinity pairs here, matching Spark 4.1.

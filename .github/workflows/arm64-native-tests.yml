@@ -7,9 +7,14 @@ on:
     paths:
       - "core/src/main/scala/com/microsoft/azure/synapse/ml/core/env/**"
       - "core/src/test/scala/com/microsoft/azure/synapse/ml/core/env/**"
+      - "core/src/main/python/**"
+      - "core/src/main/scala/com/microsoft/azure/synapse/ml/codegen/**"
+      - "environment.yml"
+      - "tools/ci/get_python_version.sh"
       - "deep-learning/**"
       - "lightgbm/**"
       - "opencv/**"
+      - "vw/**"
       - "tools/native/**"
       - "build.sbt"
       - "**/build.sbt"
@@ -74,6 +79,20 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           sbt sbtVersion
 
+      - name: Build and test Vowpal Wabbit on Linux ARM64
+        env:
+          RUNTIME_JAVA_HOME: ${{ steps.runtime.outputs.path }}
+          SYNAPSEML_VW_ARM64_NATIVES_DIR: ${{ runner.temp }}/vw-linux-aarch64
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          bash tools/native/vw/build-linux.sh aarch64 "$SYNAPSEML_VW_ARM64_NATIVES_DIR"
+          (cd "$SYNAPSEML_VW_ARM64_NATIVES_DIR" && sha256sum -c SHA256SUMS)
+          export LD_LIBRARY_PATH="$SYNAPSEML_VW_ARM64_NATIVES_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          sbt \
+            'set ThisBuild / Test / javaHome := Some(file(sys.env("RUNTIME_JAVA_HOME")))' \
+            "vw/testOnly *VowpalWabbitArmNativeSuite"
+
       - name: Build LightGBM Linux ARM64 natives
         run: |
           set -euo pipefail
@@ -112,3 +131,23 @@ jobs:
         env:
           SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: ${{ runner.temp }}/lightgbm-linux-aarch64
         run: bash tools/native/lightgbm/test-packaging.sh lightgbm/target/scala-*/synapseml-lightgbm_*.jar
+
+      - name: Read the Python version for this port
+        id: python
+        run: |
+          version=$(bash tools/ci/get_python_version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python for the ARM64 consumer test
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.python.outputs.version }}
+
+      - name: Test the packaged ImageTransformer with PySpark on ARM64
+        env:
+          RUNTIME_JAVA_HOME: ${{ steps.runtime.outputs.path }}
+        run: |
+          set -euo pipefail
+          pyspark=$(sed -nE 's/^ +- (pyspark==[0-9.]+)$/\1/p' environment.yml)
+          python -m pip install "$pyspark" numpy pytest
+          bash tools/native/test-opencv-python.sh
