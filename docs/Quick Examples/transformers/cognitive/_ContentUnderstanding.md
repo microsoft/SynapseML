@@ -63,7 +63,6 @@ results.printSchema()
 </Tabs>
 
 <DocTable className="ContentUnderstanding"
-docsVersion="1.1.3-328-9964d523-SNAPSHOT"
 py="synapse.ml.services.contentunderstanding.html#module-synapse.ml.services.contentunderstanding.ContentUnderstanding"
 scala="com/microsoft/azure/synapse/ml/services/contentunderstanding/ContentUnderstanding.html"
-sourceLink="https://github.com/microsoft/SynapseML/blob/bc1371aa9f1a668accb054ffa45bf85d571968ab/cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/contentunderstanding/ContentUnderstanding.scala" />
+sourceLink="https://github.com/microsoft/SynapseML/blob/master/cognitive/src/main/scala/com/microsoft/azure/synapse/ml/services/contentunderstanding/ContentUnderstanding.scala" />

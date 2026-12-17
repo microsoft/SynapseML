@@ -17,6 +17,7 @@ import org.apache.http.client.methods.HttpGet
 import org.apache.http.entity.{AbstractHttpEntity, ContentType, StringEntity}
 import org.apache.http.impl.client.CloseableHttpClient
 import org.apache.spark.ml.ComplexParamsReadable
+import org.apache.spark.ml.param.Param
 import org.apache.spark.ml.util.Identifiable
 import org.apache.spark.sql.types.DataType
 import org.apache.spark.sql.{DataFrame, Dataset, Row}
@@ -157,6 +158,25 @@ class DocumentTranslator(override val uid: String) extends CognitiveServicesBase
     super.setServiceName(v)
     val domain = getLocationDomain(v)
     setUrl(s"https://$getServiceName.cognitiveservices.azure.$domain/" + urlPath)
+  }
+
+  override protected def pyParamSetter(p: Param[_]): String = {
+    if (p == serviceName) {
+      """|def setServiceName(self, value):
+         |    '''
+         |    Args:
+         |        serviceName: Translator resource name; also sets url to its batch translation endpoint
+         |    '''
+         |    # PySpark's _set skips conversion for None, and the JVM setter also changes the URL.
+         |    value = self.serviceName.typeConverter(value)
+         |    self._java_obj = self._java_obj.setServiceName(value)
+         |    self._set(serviceName=value)
+         |    self._set(url=self._java_obj.getUrl())
+         |    return self
+         |""".stripMargin
+    } else {
+      super.pyParamSetter(p)
+    }
   }
 
   def urlPath: String = "/translator/text/batch/v1.0/batches"

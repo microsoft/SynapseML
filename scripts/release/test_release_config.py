@@ -169,6 +169,49 @@ def test_strict_json_controls_excessive_nesting(binary):
     assert raw not in str(error.value)
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-32"])
+def test_strict_json_decodes_utf16_and_utf32_bytes(encoding):
+    payload = {"text": '"' + "[" * (config.MAX_JSON_DEPTH + 1)}
+    raw = json.dumps(payload).encode(encoding)
+    assert config.strict_json(raw) == payload
+    deep = (
+        "[" * (config.MAX_JSON_DEPTH + 1) + "]" * (config.MAX_JSON_DEPTH + 1)
+    ).encode(encoding)
+    with pytest.raises(ValueError, match="JSON nesting"):
+        config.strict_json(deep)
+
+
+def test_strict_json_unterminated_escaped_string_rejects_promptly():
+    raw = '{"a": "' + '\\"' * 50000
+    with pytest.raises(json.JSONDecodeError):
+        config.strict_json(raw)
+
+
+def test_strict_json_depth_guard_runs_before_parser(monkeypatch):
+    monkeypatch.setattr(config, "MAX_JSON_DEPTH", 3)
+    calls = []
+    real_loads = json.loads
+
+    def spy_loads(*args, **kwargs):
+        calls.append(args[0])
+        return real_loads(*args, **kwargs)
+
+    monkeypatch.setattr(config.json, "loads", spy_loads)
+    assert config.strict_json("[[[0]]]") == [[[0]]]
+    assert config.strict_json(b"\xef\xbb\xbf[[[0]]]") == [[[0]]]
+    assert config.strict_json(bytearray(b"\xef\xbb\xbf[[[0]]]")) == [[[0]]]
+    assert calls == ["[[[0]]]", "[[[0]]]", "[[[0]]]"]
+    for too_deep in (
+        "[[[[0]]]]",
+        r'{"a": "\\", "b": [[[[0]]]]}',
+        b"\xef\xbb\xbf[[[[0]]]]",
+        bytearray(b"\xef\xbb\xbf[[[[0]]]]"),
+    ):
+        with pytest.raises(ValueError, match="JSON nesting"):
+            config.strict_json(too_deep)
+    assert calls == ["[[[0]]]", "[[[0]]]", "[[[0]]]"]
+
+
 @pytest.mark.parametrize("python_scanner", [False, True], ids=["default", "python"])
 def test_external_profile_nested_json_is_a_controlled_refusal(
     private_profile, monkeypatch, python_scanner

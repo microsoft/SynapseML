@@ -56,7 +56,7 @@ import com.microsoft.azure.synapse.ml.services.translate.Translate
 import spark.implicits._
 import org.apache.spark.sql.functions.{col, flatten}
 
-val translatorKey = sys.env.getOrElse("TRANSLATOR_KEY", None)
+val translatorKey = sys.env("TRANSLATOR_KEY")
 val df = Seq(List("Hello, what is your name?", "Bye")).toDF("text")
 
 val translate = (new Translate()
@@ -131,7 +131,7 @@ import com.microsoft.azure.synapse.ml.services.translate.Transliterate
 import spark.implicits._
 import org.apache.spark.sql.functions.col
 
-val translatorKey = sys.env.getOrElse("TRANSLATOR_KEY", None)
+val translatorKey = sys.env("TRANSLATOR_KEY")
 val df = Seq(List("こんにちは", "さようなら")).toDF("text")
 
 val transliterate = (new Transliterate()
@@ -203,7 +203,7 @@ import com.microsoft.azure.synapse.ml.services.translate.Detect
 import spark.implicits._
 import org.apache.spark.sql.functions.col
 
-val translatorKey = sys.env.getOrElse("TRANSLATOR_KEY", None)
+val translatorKey = sys.env("TRANSLATOR_KEY")
 val df = Seq(List("Hello, what is your name?")).toDF("text")
 
 val detect = (new Detect()
@@ -271,7 +271,7 @@ import com.microsoft.azure.synapse.ml.services.translate.BreakSentence
 import spark.implicits._
 import org.apache.spark.sql.functions.{col, flatten}
 
-val translatorKey = sys.env.getOrElse("TRANSLATOR_KEY", None)
+val translatorKey = sys.env("TRANSLATOR_KEY")
 val df = Seq(List("Hello, what is your name?")).toDF("text")
 
 val breakSentence = (new BreakSentence()
@@ -342,7 +342,7 @@ import com.microsoft.azure.synapse.ml.services.translate.DictionaryLookup
 import spark.implicits._
 import org.apache.spark.sql.functions.{col, flatten}
 
-val translatorKey = sys.env.getOrElse("TRANSLATOR_KEY", None)
+val translatorKey = sys.env("TRANSLATOR_KEY")
 val df = Seq(List("fly")).toDF("text")
 
 val dictionaryLookup = (new DictionaryLookup()
@@ -416,7 +416,7 @@ import com.microsoft.azure.synapse.ml.services.translate.{DictionaryExamples, Te
 import spark.implicits._
 import org.apache.spark.sql.functions.{col, flatten}
 
-val translatorKey = sys.env.getOrElse("TRANSLATOR_KEY", None)
+val translatorKey = sys.env("TRANSLATOR_KEY")
 val df = Seq(List(TextAndTranslation("fly", "volar"))).toDF("textAndTranslation")
 
 val dictionaryExamples = (new DictionaryExamples()
@@ -479,8 +479,8 @@ documentTranslator = (DocumentTranslator()
 import com.microsoft.azure.synapse.ml.services.translate.DocumentTranslator
 import spark.implicits._
 
-val translatorKey = sys.env.getOrElse("TRANSLATOR_KEY", None)
-val translatorName = sys.env.getOrElse("TRANSLATOR_NAME", None)
+val translatorKey = sys.env("TRANSLATOR_KEY")
+val translatorName = sys.env("TRANSLATOR_NAME")
 
 val documentTranslator = (new DocumentTranslator()
   .setSubscriptionKey(translatorKey)

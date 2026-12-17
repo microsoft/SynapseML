@@ -2133,10 +2133,8 @@ def test_maven_queue_has_exact_release_source_and_contract_parameters(cli):
     assert command[command.index("--branch") + 1] == "refs/tags/v1.1.4"
     assert command[command.index("--commit-id") + 1] == OSS_SHA
     assert command_values(command, "--parameters")["publishRelease"] == "true"
-    assert command_values(command, "--variables") == {
-        "SYNAPSEML_RELEASE_PLAN_ID": plan.plan_id,
-        "SYNAPSEML_RELEASE_COMMIT": OSS_SHA,
-    }
+    # Queue-time variables are read-only in Azure, so release_guard could not set them.
+    assert "--variables" not in command
     cli.remote.succeed(101, plan, "oss", ["maven"])
     assert cli(plan=plan, apply=True)[0] == 0
     plan = release_plan(families=["maven"], repositories=["internal"])
@@ -2160,6 +2158,271 @@ def test_maven_queue_has_exact_release_source_and_contract_parameters(cli):
             ops.canonical(matrix.plan_to_dict(plan))
         ).decode("ascii"),
     }
+
+
+def _rewrite_state(path, state):
+    state["state_id"] = ops._digest(state, "state_id")
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+
+def _legacy_oss_maven_operation(plan, item):
+    return ops._operation(plan, item, [item["family"]], legacy_oss_maven_variables=True)
+
+
+def test_legacy_preflight_oss_maven_ledger_migrates_for_status_resume_and_adopt(cli):
+    plan = release_plan(families=["maven"], repositories=["oss"])
+
+    # 1. status loads a preflight-only legacy ledger and migrates its command.
+    cli.remote.missing = {("oss", "maven")}
+    assert cli(plan=plan)[0] == 1
+    data = saved(cli)
+    item = action(data, "oss", "maven")
+    legacy_op = _legacy_oss_maven_operation(plan, item)
+    assert command_values(legacy_op["command"], "--variables") == {
+        "SYNAPSEML_RELEASE_COMMIT": OSS_SHA,
+        "SYNAPSEML_RELEASE_PLAN_ID": plan.plan_id,
+    }
+    item["command"] = list(legacy_op["command"])
+    _rewrite_state(cli.state, data)
+
+    code, _, error = cli("status", plan=plan)
+    assert code == 1, error
+    assert not cli.remote.queued
+    assert "--variables" not in action(saved(cli), "oss", "maven")["command"]
+
+    # 2. resume --apply migrates a preflight-only legacy ledger and queues variable-free.
+    data = saved(cli)
+    action(data, "oss", "maven")["command"] = list(legacy_op["command"])
+    _rewrite_state(cli.state, data)
+
+    code, _, error = cli(plan=plan, apply=True)
+    assert code == 1, error
+    assert len(cli.remote.queued) == 1
+    assert "--variables" not in cli.remote.queued[0]
+    assert "--variables" not in action(saved(cli), "oss", "maven")["command"]
+    assert action(saved(cli), "oss", "maven")["operation"]["variables"] == {}
+
+    # 3. resume --adopt accepts a preflight-only legacy ledger (including existing).
+    adopt_state = cli.state.with_name("legacy-preflight-adopt.json")
+    adopt_plan = release_plan(
+        families=["maven"],
+        repositories=["oss"],
+        target_keys=["spark4.0"],
+        oss_commits={"spark4.0": OSS_SHA},
+    )
+    cli.remote.missing = set()
+    code, _, error = cli(plan=adopt_plan, extra=["--state", str(adopt_state)])
+    assert code == 1, error
+    data = json.loads(adopt_state.read_text(encoding="utf-8"))
+    item = action(data, "oss", "maven", target="spark4.0")
+    assert item["status"] == "existing"
+    adopt_legacy_op = _legacy_oss_maven_operation(adopt_plan, item)
+    item["command"] = list(adopt_legacy_op["command"])
+    _rewrite_state(adopt_state, data)
+
+    legacy_build = cli.remote.queue(adopt_legacy_op["command"])
+    cli.remote.succeed(
+        legacy_build["id"], adopt_plan, "oss", ["maven"], target="spark4.0"
+    )
+    code, report, error = cli(
+        plan=adopt_plan,
+        apply=True,
+        extra=[
+            "--state",
+            str(adopt_state),
+            "--adopt",
+            f"{item['id']}={legacy_build['id']}",
+        ],
+    )
+    assert code == 0, error
+    migrated = action(
+        json.loads(adopt_state.read_text(encoding="utf-8")),
+        "oss",
+        "maven",
+        target="spark4.0",
+    )
+    assert migrated["status"] == "complete"
+    assert migrated["build_id"] == legacy_build["id"]
+    assert "--variables" not in migrated["command"]
+
+
+def test_legacy_submitted_oss_maven_ledger_supports_status_resume_adopt_and_evidence(
+    cli,
+):
+    plan = release_plan(families=["maven"], repositories=["oss"])
+    cli.remote.missing = {("oss", "maven")}
+    assert cli(plan=plan)[0] == 1
+    data = saved(cli)
+    item = action(data, "oss", "maven")
+    legacy_op = _legacy_oss_maven_operation(plan, item)
+    legacy_build = cli.remote.queue(legacy_op["command"])
+    cli.remote.queued.clear()
+
+    # Submitted legacy ledger with a recorded build ID works for status, resume, evidence.
+    item.update(
+        status="pending",
+        operation=copy.deepcopy(legacy_op),
+        command=list(legacy_op["command"]),
+        intent_at=ops.now(),
+        build_id=legacy_build["id"],
+        receipt=None,
+    )
+    _rewrite_state(cli.state, data)
+
+    code, report, error = cli("status", plan=plan)
+    assert code == 1, error
+    assert action(report, "oss", "maven")["status"] == "pending"
+    assert action(saved(cli), "oss", "maven")["operation"] == legacy_op
+
+    cli.remote.succeed(legacy_build["id"], plan, "oss", ["maven"])
+    code, report, error = cli(plan=plan, apply=True)
+    assert code == 0, error
+    assert not cli.remote.queued
+    assert action(report, "oss", "maven")["status"] == "complete"
+
+    evidence = ops.verified_evidence(plan, cli.state, cli.remote)
+    assert evidence["producer_evidence"]["runs"][0]["operation"] == legacy_op
+
+    # Submitted legacy ledger with ambiguous intent (build_id=None) supports adoption
+    # only for a build matching the exact recorded legacy variables.
+    adopt_state = cli.state.with_name("legacy-submitted-adopt.json")
+    adopt_plan = release_plan(
+        families=["maven"],
+        repositories=["oss"],
+        target_keys=["spark4.0"],
+        oss_commits={"spark4.0": OSS_SHA},
+    )
+    cli.remote.missing = {("oss", "maven")}
+    assert cli(plan=adopt_plan, extra=["--state", str(adopt_state)])[0] == 1
+    data = json.loads(adopt_state.read_text(encoding="utf-8"))
+    item = action(data, "oss", "maven", target="spark4.0")
+    adopt_legacy_op = _legacy_oss_maven_operation(adopt_plan, item)
+    current_op = ops._operation(adopt_plan, item, [item["family"]])
+    item.update(
+        status="unknown",
+        operation=copy.deepcopy(adopt_legacy_op),
+        command=list(adopt_legacy_op["command"]),
+        intent_at=ops.now(),
+        build_id=None,
+        receipt=None,
+        outcome=None,
+    )
+    _rewrite_state(adopt_state, data)
+
+    wrong_build = cli.remote.queue(current_op["command"])
+    cli.remote.succeed(
+        wrong_build["id"], adopt_plan, "oss", ["maven"], target="spark4.0"
+    )
+    code, _, error = cli(
+        plan=adopt_plan,
+        apply=True,
+        extra=[
+            "--state",
+            str(adopt_state),
+            "--adopt",
+            f"{item['id']}={wrong_build['id']}",
+        ],
+    )
+    assert code == 2, error
+    assert "SYNAPSEML_RELEASE_PLAN_ID" in error
+
+    matching_build = cli.remote.queue(adopt_legacy_op["command"])
+    cli.remote.succeed(
+        matching_build["id"], adopt_plan, "oss", ["maven"], target="spark4.0"
+    )
+    code, report, error = cli(
+        plan=adopt_plan,
+        apply=True,
+        extra=[
+            "--state",
+            str(adopt_state),
+            "--adopt",
+            f"{item['id']}={matching_build['id']}",
+        ],
+    )
+    assert code == 0, error
+    adopted = action(
+        json.loads(adopt_state.read_text(encoding="utf-8")),
+        "oss",
+        "maven",
+        target="spark4.0",
+    )
+    assert adopted["build_id"] == matching_build["id"]
+    assert adopted["operation"] == adopt_legacy_op
+
+
+def test_legacy_oss_maven_ledger_rejects_tampered_or_non_oss_variables(cli):
+    plan = release_plan(families=["maven"], repositories=["oss"])
+    cli.remote.missing = {("oss", "maven")}
+    assert cli(plan=plan)[0] == 1
+    baseline = saved(cli)
+    base_item = action(baseline, "oss", "maven")
+    legacy_op = _legacy_oss_maven_operation(plan, base_item)
+
+    # Tampered, partial, or extra variables in unsubmitted command must fail closed.
+    bad_variable_lists = [
+        [
+            f"SYNAPSEML_RELEASE_COMMIT={'0' * 40}",
+            f"SYNAPSEML_RELEASE_PLAN_ID={plan.plan_id}",
+        ],
+        [f"SYNAPSEML_RELEASE_PLAN_ID={plan.plan_id}"],
+        [
+            f"SYNAPSEML_RELEASE_COMMIT={OSS_SHA}",
+            f"SYNAPSEML_RELEASE_PLAN_ID={plan.plan_id}",
+            "EXTRA=1",
+        ],
+    ]
+    for bad_vars in bad_variable_lists:
+        data = copy.deepcopy(baseline)
+        item = action(data, "oss", "maven")
+        item["command"] = list(base_item["command"]) + ["--variables", *bad_vars]
+        _rewrite_state(cli.state, data)
+        assert cli("status", plan=plan)[0] == 2
+
+    # Tampered submitted legacy operation or mismatched command vs operation fails.
+    tampered_op = copy.deepcopy(legacy_op)
+    tampered_op["variables"]["EXTRA"] = "1"
+    tampered_op["command"] = list(tampered_op["command"]) + ["EXTRA=1"]
+    data = copy.deepcopy(baseline)
+    item = action(data, "oss", "maven")
+    item.update(
+        status="unknown",
+        operation=tampered_op,
+        command=list(tampered_op["command"]),
+        intent_at=ops.now(),
+    )
+    _rewrite_state(cli.state, data)
+    assert cli("status", plan=plan)[0] == 2
+
+    current_op = ops._operation(plan, base_item, [base_item["family"]])
+    data = copy.deepcopy(baseline)
+    item = action(data, "oss", "maven")
+    item.update(
+        status="unknown",
+        operation=current_op,
+        command=list(legacy_op["command"]),
+        intent_at=ops.now(),
+    )
+    _rewrite_state(cli.state, data)
+    assert cli("status", plan=plan)[0] == 2
+
+    # Internal Maven ledgers never used queue-time variables and must still reject them.
+    internal_state = cli.state.with_name("internal-legacy-reject.json")
+    internal_plan = release_plan(families=["maven"], repositories=["internal"])
+    cli.remote.missing = {("internal", "maven")}
+    assert cli(plan=internal_plan, extra=["--state", str(internal_state)])[0] == 1
+    data = json.loads(internal_state.read_text(encoding="utf-8"))
+    item = action(data, "internal", "maven")
+    item["command"] = list(item["command"]) + [
+        "--variables",
+        f"SYNAPSEML_RELEASE_COMMIT={INTERNAL_SHA}",
+        f"SYNAPSEML_RELEASE_PLAN_ID={internal_plan.plan_id}",
+    ]
+    _rewrite_state(internal_state, data)
+    assert (
+        cli("status", plan=internal_plan, extra=["--state", str(internal_state)])[0]
+        == 2
+    )
 
 
 @pytest.mark.parametrize("target", ["master", "spark4.0"])
@@ -2491,10 +2754,7 @@ def test_public_maven_and_private_publisher_require_separate_approvals(cli):
     assert maven["publishRelease"] == "true"
     assert maven["release_plan_id"] == plan.plan_id
     assert base64.b64decode(maven["release_plan_base64"]) == sealed
-    assert command_values(cli.remote.queued[0], "--variables") == {
-        "SYNAPSEML_RELEASE_COMMIT": OSS_SHA,
-        "SYNAPSEML_RELEASE_PLAN_ID": plan.plan_id,
-    }
+    assert "--variables" not in cli.remote.queued[0]
     cli.remote.succeed(101, plan, "oss", ["maven"])
     assert cli(plan=plan, apply=True)[0] == 0
     private_plan = release_plan(families=["upack"], repositories=["oss"])
@@ -2842,8 +3102,10 @@ def test_invalid_provenance_never_reports_complete_or_requeues(cli, corruption):
     ["id", "definition", "source", "parameters", "status", "variables", "repository"],
 )
 def test_real_build_response_validation_is_fail_closed(cli, corruption):
-    plan = release_plan(families=["maven"], repositories=["oss"])
-    cli.remote.missing = {("oss", "maven")}
+    # OSS Maven builds take no queue-time variables; publisher builds still do.
+    family = "upack" if corruption == "variables" else "maven"
+    plan = release_plan(families=[family], repositories=["oss"])
+    cli.remote.missing = {("oss", family)}
     assert cli(plan=plan, apply=True)[0] == 1
     build = cli.remote.builds[101]
     if corruption == "id":
@@ -2863,7 +3125,33 @@ def test_real_build_response_validation_is_fail_closed(cli, corruption):
     code, report, error = cli(plan=plan, apply=True)
     assert code == 1, error
     assert not report["complete"]
-    assert action(saved(cli), "oss", "maven")["status"] == "unknown"
+    assert action(saved(cli), "oss", family)["status"] == "unknown"
+    assert len(cli.remote.queued) == 1
+
+
+@pytest.mark.parametrize(
+    "change, accepted",
+    [("omit-name", True), ("other-name", False), ("omit-type", False)],
+)
+def test_build_repository_name_may_be_omitted_but_not_contradicted(
+    cli, change, accepted
+):
+    # Azure omits repository.name on builds of GitHub-backed pipelines.
+    plan = release_plan(families=["maven"], repositories=["oss"])
+    cli.remote.missing = {("oss", "maven")}
+    assert cli(plan=plan, apply=True)[0] == 1
+    repository = cli.remote.builds[101]["repository"] = dict(
+        cli.remote.builds[101]["repository"]
+    )
+    if change == "omit-name":
+        del repository["name"]
+    elif change == "other-name":
+        repository["name"] = "other/repository"
+    else:
+        del repository["type"]
+    cli(plan=plan, apply=True)
+    status = action(saved(cli), "oss", "maven")["status"]
+    assert (status != "unknown") is accepted
     assert len(cli.remote.queued) == 1
 
 
@@ -3799,6 +4087,11 @@ def test_export_does_not_copy_service_credentials_or_signed_urls(cli):
         "parameters",
         "variables",
         "source",
+        "missing-repository-id",
+        "missing-repository-type",
+        "extra-repository-field",
+        "mismatched-repository-name",
+        "missing-definition-repository-name",
         "result",
         "jobs",
         "receipt",
@@ -3828,6 +4121,16 @@ def test_pure_producer_evidence_rejects_incomplete_or_forged_details(cli, corrup
         run["build"]["parameters"] = "{}"
     elif corruption == "source":
         run["build"]["sourceVersion"] = "e" * 40
+    elif corruption == "missing-repository-id":
+        del run["build"]["repository"]["id"]
+    elif corruption == "missing-repository-type":
+        del run["build"]["repository"]["type"]
+    elif corruption == "extra-repository-field":
+        run["build"]["repository"]["extra"] = "unexpected"
+    elif corruption == "mismatched-repository-name":
+        run["build"]["repository"]["name"] = "other/repository"
+    elif corruption == "missing-definition-repository-name":
+        del run["definition"]["repository"]["name"]
     elif corruption == "result":
         run["build"]["result"] = "failed"
     elif corruption == "jobs":
@@ -3910,6 +4213,29 @@ def test_verify_cli_consumes_driver_state_as_producer_evidence(
     )
     report = json.loads(capsys.readouterr().out)
     verify.validate_evidence(plan, report)
+    assert len(cli.remote.queued) == 1
+
+
+@pytest.mark.parametrize("family", ["upack", "maven"])
+def test_completed_build_without_repository_name_exports_producer_evidence(
+    cli, monkeypatch, capsys, family
+):
+    plan = release_plan(families=[family], repositories=["oss"])
+    cli.remote.missing = {("oss", family)}
+    assert cli(plan=plan, apply=True)[0] == 1
+    cli.remote.succeed(101, plan, "oss", [family])
+    build = cli.remote.builds[101]
+    build["repository"] = {
+        key: value for key, value in build["repository"].items() if key != "name"
+    }
+    monkeypatch.setattr(ops, "AzureRemote", lambda: cli.remote)
+    assert (
+        verify.main(["--plan", str(cli.plan), "--state", str(cli.state), "--json"]) == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert "name" not in report["producer_evidence"]["runs"][0]["build"]["repository"]
+    verify.validate_evidence(plan, report)
+    ops.validate_producer_evidence(plan, report)
     assert len(cli.remote.queued) == 1
 
 

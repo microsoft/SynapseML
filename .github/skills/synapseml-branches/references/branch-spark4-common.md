@@ -1,20 +1,28 @@
 # Shared Spark 4 branch context
 
-Read the matching [Spark 4.0](branch-spark4p0.md) or
-[Spark 4.1](branch-spark4p1.md) reference and the
-[live configuration sources](../SKILL.md#sources-of-truth).
+Read the matching [Spark 4.0](branch-spark4p0.md),
+[Spark 4.1](branch-spark4p1.md), or [Spark 4.3](branch-spark4p3.md) reference
+and the [live configuration sources](../SKILL.md#sources-of-truth).
 Keep validation results and integrated commit IDs in PR descriptions, not here.
 
 ## Sync decisions
 
-- Land portable fixes on master, then merge them into the ports. Check the
-  sibling port before debugging a compatibility failure from scratch.
-- Compare the merge base, master, and port content per conflict. A squash merge
-  can hide already integrated changes from ancestry; consult the prior sync's
-  recorded content baseline. Preserve real merge parents and repository policy.
-- Preserve version-driven differences, not every difference between branches.
-  A passing sibling build is a control, not proof that its runtime or native
-  dependencies can replace the target's.
+1. Start a sync branch at the current port tip. Record both upstream tips.
+2. Check the Git merge base. A squash can hide an earlier sync from ancestry.
+   In that case, recover the last integrated `master` SHA from the merged sync PR.
+   Verify that snapshot against port content. If you cannot establish the base, stop the sync.
+3. Preview only the subsequent `master` changes with a three-way merge:
+   `git merge-tree --write-tree --merge-base=<snapshot> <port-tip> <master-tip>`.
+   This command writes a tree, not a commit. Resolve conflicts before using the tree.
+   Combine portable fixes with the port's version-specific changes.
+4. Compare the resolved tree with both tips, including files without conflicts.
+   Account for each changed `master` path and any unexpected port changes.
+5. Keep `synapseml_2.13` with the suffix for the target branch: `-spark4.0`, `-spark4.1` or `-spark4.3`.
+   Check Binder `start`, both Dockerfiles, `init_notebook.py` and the demo README.
+   Preserve the matching patterns in `scripts/bump-version.py` and its tests.
+   Verify the [release checks](../SKILL.md#release-checks) against the merged pipeline and its tests.
+6. On the sync branch, commit the resolved tree with the port and `master` tips as parents.
+   Record the integrated `master` SHA in the PR for the next sync.
 
 ## Toolchains and data
 

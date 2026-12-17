@@ -109,14 +109,10 @@ trait PythonWrappable extends BaseWrappable {
     Seq("ComplexParamsMixin", "JavaMLReadable", "JavaMLWritable") ++
       pySparkParamMixins :+ pyObjectBaseClass
 
-  private def safeGetDefault[T](p: Param[T]): Option[T] = {
-    try {
-      thisStage.getDefault(p)
-    } catch {
-      case _: IllegalArgumentException =>
-        None
+  private def safeGetDefault[T](p: Param[T]): Option[T] =
+    try thisStage.getDefault(p) catch {
+      case _: IllegalArgumentException => None
     }
-  }
 
   // TODO add default values
   protected lazy val pyClassDoc: String = {
@@ -165,27 +161,28 @@ trait PythonWrappable extends BaseWrappable {
       }
     }
   }
-  protected def pyParamArg[T](p: Param[T]): String = {
-    (p, safeGetDefault(p)) match {
-      case (_: ServiceParam[_], _) =>
-        s"${p.name}=None,\n${p.name}Col=None"
-      case (_: ComplexParam[_], _) | (_, None) =>
-        s"${p.name}=None"
-      case (_, Some(v)) =>
-        s"""${p.name}=${PythonWrappableParam.pyDefaultRender(v, p)}"""
-    }
+
+  // A column derived from the codegen instance's UID belongs to the runtime stage instead.
+  private def isUidDefault(value: Any): Boolean = value match {
+    case text: String => thisStage.uid.nonEmpty && text.startsWith(thisStage.uid + "_")
+    case _ => false
   }
 
-  protected def pyParamDefault[T](p: Param[T]): Option[String] = {
-    (p, safeGetDefault(p)) match {
-      case (_: ServiceParam[_], _) =>
-        None
-      case (_: ComplexParam[_], _) | (_, None) =>
-        None
-      case (_, Some(v)) =>
-        Some(s"""self._setDefault(${pyParamArg(p)})""")
+  private def pyStaticDefault[T](p: Param[T]): Option[T] = safeGetDefault(p).filterNot(isUidDefault)
+
+  protected def pyParamArg[T](p: Param[T]): String =
+    (p, pyStaticDefault(p)) match {
+      case (_: ServiceParam[_], _) => s"${p.name}=None,\n${p.name}Col=None"
+      case (_: ComplexParam[_], _) | (_, None) => s"${p.name}=None"
+      case (_, Some(v)) => s"""${p.name}=${PythonWrappableParam.pyDefaultRender(v, p)}"""
     }
-  }
+
+  protected def pyParamDefault[T](p: Param[T]): Option[String] =
+    (p, safeGetDefault(p)) match {
+      case (_: ServiceParam[_], _) | (_: ComplexParam[_], _) | (_, None) => None
+      case (_, Some(v)) if isUidDefault(v) => Some(s"""self._set_uid_default("${p.name}")""")
+      case (_, Some(_)) => Some(s"""self._setDefault(${pyParamArg(p)})""")
+    }
 
   protected def pyParamsArgs: String =
     thisStage.params.map(pyParamArg(_)).mkString(",\n")
@@ -342,7 +339,7 @@ trait PythonWrappable extends BaseWrappable {
 
   private def pyStubParamArgs(p: Param[_]): Seq[String] = {
     val pyiType = pyParamInputType(p).getOrElse(getPythonTypeInfo(p).pyiType)
-    (p, safeGetDefault(p)) match {
+    (p, pyStaticDefault(p)) match {
       case (_: ServiceParam[_], _) =>
         Seq(
           s"${p.name}: ${pyStubOptionalType(pyiType)} = ...",
@@ -517,6 +514,7 @@ trait PythonWrappable extends BaseWrappable {
        |        self._java_obj = self._new_java_obj("${thisStage.getClass.getName}", self.uid)
        |    else:
        |        self._java_obj = java_obj
+       |        self._resetUid(java_obj.uid())
        |${indent(pyParamsDefaults, 1)}
        |    if hasattr(self, \"_input_kwargs\"):
        |        kwargs = self._input_kwargs

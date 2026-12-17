@@ -478,7 +478,7 @@ class TestMustAnchor:
         )
         assert r.matches and not r.unanchored
 
-    @pytest.mark.parametrize("python_version", ["3.12", "3.13"])
+    @pytest.mark.parametrize("python_version", ["3.12", "3.13", "3.15"])
     def test_pipeline_snapshot_file_anchored_version(self, python_version):
         r = _analyze(
             f"{V}-python{python_version}-102-bfba9c82-SNAPSHOT",

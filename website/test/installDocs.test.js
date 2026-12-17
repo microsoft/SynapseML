@@ -33,6 +33,30 @@ function read(...segments) {
   return fs.readFileSync(path.join(repoRoot, ...segments), "utf8");
 }
 
+test("the Docker tab points to local build instructions, not a registry image", () => {
+  const page = read("website", "src", "pages", "index.js");
+  const tab = page.match(/<TabItem value="Docker">([\s\S]*?)<\/TabItem>/)?.[1];
+  assert.ok(tab);
+  assert.doesNotMatch(tab, /mcr\.microsoft\.com\/mmlspark\/release|docs\/docker\.md/);
+  const route = tab.match(/useBaseUrl\("docs\/next\/([^"]+)"\)/)?.[1];
+  assert.ok(route);
+  const guide = read("docs", `${decodeURIComponent(route)}.md`);
+  assert.match(guide, /docker build -f tools\/docker\/demo\/Dockerfile/);
+  assert.match(guide, /docker run .*--pull=never/);
+});
+
+test("Binder opens the notebook directory on each documented runtime tag", () => {
+  const readme = read("README.md");
+  const spark43 = readme.match(/\[`(v\d+\.\d+\.\d+-spark4\.3)`\]/);
+  assert.ok(spark43, "missing Spark 4.3 release tag in the installation table");
+  for (const {releaseTag} of [...artifacts, {releaseTag: spark43[1]}]) {
+    assert.ok(
+      readme.includes(`https://mybinder.org/v2/gh/microsoft/SynapseML/${releaseTag}?labpath=docs`),
+      `missing Binder launcher for ${releaseTag}`,
+    );
+  }
+});
+
 const versionedRSetup = read(
   "website", "versioned_docs", `version-${currentVersion}`, "Reference", "R Setup.md",
 );
