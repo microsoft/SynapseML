@@ -7,7 +7,8 @@ package com.microsoft.azure.synapse.ml.fabric
 
 import com.microsoft.azure.synapse.ml.Secrets
 import com.microsoft.azure.synapse.ml.build.BuildInfo
-import com.microsoft.azure.synapse.ml.core.env.PackageUtils.{ScalaVersionSuffix, SparkMavenRepositoryList}
+import com.microsoft.azure.synapse.ml.core.env.PackageUtils.{PackageName, PackageRepository, ScalaVersionSuffix,
+  SparkMavenRepositoryList}
 import com.microsoft.azure.synapse.ml.fabric.FabricSchemas._
 import com.microsoft.azure.synapse.ml.io.http.RESTHelpers
 import com.microsoft.azure.synapse.ml.io.http.RESTHelpers._
@@ -60,18 +61,31 @@ private[fabric] object FabricSparkSettings {
     s"org.scalatest:scalatest_$ScalaVersionSuffix",
     "com.fasterxml.jackson.core:jackson-databind").mkString(",")
 
-  def entries(platform: String, includePackages: Boolean): Seq[String] = {
+  def entries(platform: String, includePackages: Boolean, nativeManifest: Option[String] = None): Seq[String] = {
     val base = Seq(
       s"'spark.executorEnv.IS_$platform': 'true'",
       "'spark.executor.heartbeatInterval': '60s'")
     if (!includePackages) base else {
-      val packages = s"com.microsoft.azure:synapseml-core_$ScalaVersionSuffix:${BuildInfo.version}"
+      val modules = nativeManifest.fold(Seq("core"))(_ => Seq("core", "lightgbm", "opencv", "deep-learning", "vw"))
+      val packages = modules.map(m => s"com.microsoft.azure:synapseml-${m}_$ScalaVersionSuffix:${BuildInfo.version}")
+        .mkString(",")
+      val nativeSettings = nativeManifest.toSeq.flatMap { manifest =>
+        val version = BuildInfo.version
+        val tests = s"$PackageRepository/com/microsoft/azure/$PackageName/$version/$PackageName-$version-tests.jar"
+        val libraryPath = "-Djava.library.path=/tmp/synapseml-fabric-e2e-native"
+        Seq(
+          s"'spark.jars' : '$tests'",
+          s"'spark.synapseml.nativeManifest' : '$manifest'",
+          s"'spark.synapseml.expectedSpark' : '${org.apache.spark.SPARK_VERSION}'",
+          s"'spark.driver.extraJavaOptions' : '$libraryPath'",
+          s"'spark.executor.extraJavaOptions' : '$libraryPath'")
+      }
       Seq(
         s"'spark.jars.repositories' : '$SparkMavenRepositoryList'",
         s"'spark.jars.packages' : '$packages'") ++ base ++ Seq(
         s"'spark.jars.excludes' : '$Excludes'",
         "'spark.yarn.user.classpath.first' : 'true'",
-        "'spark.sql.parquet.enableVectorizedReader' : 'false'")
+        "'spark.sql.parquet.enableVectorizedReader' : 'false'") ++ nativeSettings
     }
   }
 }
@@ -118,10 +132,15 @@ private[fabric] class FabricOperations(clientId: String, redirectUri: String, wo
 
   def updateSJDArtifact(path: String, artifactId: String, storeId: String,
                         includePackages: Boolean): Artifact = {
+    updateSJDArtifact(path, artifactId, storeId, includePackages, None)
+  }
+
+  def updateSJDArtifact(path: String, artifactId: String, storeId: String,
+                        includePackages: Boolean, nativeManifest: Option[String]): Artifact = {
     val eTag = getETagFromArtifact(artifactId)
     val store = Secrets.ArtifactStore.capitalize
 
-    val sparkSettings = FabricSparkSettings.entries(platform, includePackages).mkString(",\n    ")
+    val sparkSettings = FabricSparkSettings.entries(platform, includePackages, nativeManifest).mkString(",\n    ")
 
     val workloadPayload =
       s"""

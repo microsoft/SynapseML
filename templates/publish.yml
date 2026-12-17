@@ -1,4 +1,5 @@
 steps:
+  - template: lightgbm_arm64_natives.yml
   - task: AzureCLI@2
     displayName: 'Publish Artifacts'
     retryCountOnTaskFailure: 4
@@ -22,3 +23,5 @@ steps:
       PGP-PUBLIC: $(pgp-public)
       PGP-PW: $(pgp-pw)
       SYNAPSEML_ENABLE_PUBLISH: true
+      SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: $(Pipeline.Workspace)/lightgbm-linux-aarch64
+      SYNAPSEML_REQUIRE_LIGHTGBM_ARM64_NATIVES: 'true'
