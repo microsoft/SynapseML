@@ -56,9 +56,9 @@ celebs = (
     .setErrorCol("celebsError")
 )
 
-# Extract the first celebrity we see from the structured response
+# Return null if the response contains no celebrities, even in ANSI mode.
 firstCeleb = SQLTransformer(
-    statement="SELECT *, celebs.result.celebrities[0].name as firstCeleb FROM __THIS__"
+    statement="SELECT *, try_element_at(celebs.result.celebrities, 1).name as firstCeleb FROM __THIS__"
 )
 ```
 

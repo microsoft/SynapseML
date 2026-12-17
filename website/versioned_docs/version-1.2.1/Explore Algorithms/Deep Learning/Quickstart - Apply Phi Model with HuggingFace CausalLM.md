@@ -61,6 +61,8 @@ display(result_df)
 
 ## Apply Chat Template
 
+Use an array of string maps so `HuggingFaceCausalLM` receives a list of messages rather than a single string prompt.
+
 
 ```python
 from pyspark.sql.functions import udf
@@ -76,7 +78,7 @@ PROMPT_1 = f"""You are an AI assistant that identifies the sentiment of a given 
         """
 
 
-@udf
+@udf(returnType=ArrayType(MapType(StringType(), StringType())))
 def make_template(s: str):
     return [{"role": "system", "content": PROMPT_1}, {"role": "user", "content": s}]
 

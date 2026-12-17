@@ -114,7 +114,7 @@ plt.vlines(
     x=1988,
     ymin=40,
     ymax=140,
-    line,
+    linestyle=":",
     lw=2,
     label="Proposition 99",
     color="black",

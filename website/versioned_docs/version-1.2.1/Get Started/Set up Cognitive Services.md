@@ -17,20 +17,18 @@ The [Azure OpenAI service](https://azure.microsoft.com/products/cognitive-servic
 To set up your Azure OpenAI Resource for SynapseML usage you need to: 
 * [Apply for access to Azure OpenAI](https://aka.ms/oai/access) if you do not already have access. 
 * [Create an Azure OpenAI resource](https://docs.microsoft.com/azure/cognitive-services/openai/how-to/create-resource?pivots=web-portal#create-a-resource) 
-* Get your Azure OpenAI resource's key. After your resource is successfully deployed, select **Next Steps** > **Go to resource**. Once at the resource, you can get the key from **Resource Management** > **Keys and Endpoint**. Copy the key and paste it into the notebook. Store keys securely and do not share them. 
+* In your Azure OpenAI resource, go to **Resource Management** > **Keys and Endpoint**. Store the key as a secret in Azure Key Vault, not in the notebook.
 
 ## Azure AI Services
 
 To set up [Azure AI Services](https://azure.microsoft.com/en-us/products/ai-services) for use with SynapseML you first need to:
-* [Assign yourself the Azure AI Services Contributor role](https://learn.microsoft.com/azure/role-based-access-control/role-assignments-steps) to agree to the responsible AI terms and create a resource. 
+* Make sure you have permission to create Azure AI resources and accept the responsible AI terms.
 * [Create Azure AI service (Decision, Language, Speech, Vision) resource](https://ms.portal.azure.com/#create/Microsoft.CognitiveServicesAllInOne). You can follow the steps at [Create a multi-service resource for Azure AI services](https://learn.microsoft.com/en-us/azure/ai-services/multi-service-resource?tabs=windows&pivots=azportal#create-a-new-azure-cognitive-services-resource). 
-* Get your Azure AI Services resource's key. After your resource is successfully deployed, select **Next Steps** > **Go to resource**. Once at the resource, you can get the key from **Resource Management** > **Keys and Endpoint**. Copy the key and paste it into the notebook. Store keys securely and do not share them. 
+* In your Azure AI Services resource, go to **Resource Management** > **Keys and Endpoint**. Store the key as a secret in Azure Key Vault, not in the notebook.
 
 ## Manage secrets with Azure Key Vault and access the secrets with find_secret
 
-After you create an Azure AI resource, you will obtain a resource key. You can use this resource key directly in our notebooks as a string, but we recommend to manage secrets with Azure Key Vault. Azure Key Vault is a cloud-based service that allows you to store and manage cryptographic keys, certificates, and secrets used by cloud applications and services.
-
-You can skip the following content if you want to use a secret string instead of Azure Key Vault. This is not recommended for production workloads.
+Use `find_secret` to read the key at runtime. Keep the identity that creates or rotates the secret separate from the identity that reads it. Never print the secret or save it in notebook output.
 
 ### Create Azure Key Vault
 
@@ -38,18 +36,22 @@ Refer to [this article](https://learn.microsoft.com/azure/key-vault/general/quic
 
 ### Save secret to Azure Key Vault
 
-- Go to Access control (IAM) and assign **Key Vault Administrator Role** to yourself.
-- Go to Secrets and choose **+ Generate/Import**, create a key with the secret value obtained from Azure AI service.
-- Choose **Create**.
+Have someone with permission to set secrets open **Secrets** > **+ Generate/Import**, enter a name and the resource key as the secret value, and select **Create**. The notebook does not need write access.
+
+### Grant read access to the notebook identity
+
+For direct reads, grant access only to the required secret or a vault dedicated to this workload. Use the vault's existing permission model:
+
+- **Azure RBAC:** In **Access control (IAM)**, assign [Key Vault Secrets User](https://learn.microsoft.com/azure/key-vault/general/rbac-guide) to the identity that reads the secret.
+- **Vault access policy:** Grant only **Get** under **Secret permissions** for a read by name. Access policies apply to the whole vault.
 
 ### Use find_secret on Microsoft Fabric / Power BI
 
-- Go to Azure Key Vault, Select Access control (IAM), Select **+ Add**, Add role assignment.
-- Granted the Fabric or Power BI Service Account Get permissions in the Azure Key Vault.
+Grant the identity running the notebook the read access described above. Pass the vault name, not its URL, as `keyvault`.
 
 ### Use find_secret on Azure Databricks
 
-- In the Azure Portal, find and select the Azure Key Vault Instance. Select the **Access configuration** tab under Settings. Set Permission model to Vault access policy.
+- For a Key Vault-backed secret scope, use a dedicated vault configured for **Vault access policy**. The Azure Databricks service needs **Get** and **List** on secrets. Scope readers can access all secrets in that vault.
 - On Databricks, go to `https://<databricks-instance>#secrets/createScope`. This URL is case sensitive.
  
 
@@ -64,7 +66,7 @@ Refer to [this article](https://learn.microsoft.com/azure/key-vault/general/quic
 <img src="https://mmlspark.blob.core.windows.net/graphics/adb_find_resource_id.png" width="600" />
 
 
-- Click the **Create** Button.
+- Select **Create**. Grant the notebook identity **READ** on the scope and pass the scope name as `keyvault`.
  
 
 Refer to [this article](https://learn.microsoft.com/azure/databricks/security/secrets/secret-scopes#--create-an-azure-key-vault-backed-secret-scope) for more details.
@@ -72,21 +74,13 @@ Refer to [this article](https://learn.microsoft.com/azure/databricks/security/se
 
 ### Use find_secret on Synapse
 
-- Open the Synapse Studio and go to the Manage tab.
-- Under External connections, select Linked services.
-- To add a linked service, select New.
-- Select the Azure Key Vault tile from the list and select Continue.
-- Enter a linked service name and choose the key vault you want to connect to.
-- Select Create
-- Click Publish
+`find_secret` calls `mssparkutils.credentials.getSecret(keyvault, secret_name)` without a linked service. For an interactive notebook, grant the signed-in user read access and pass the vault name as `keyvault`.
 
-
-- Go to Azure Key Vault, Select Access control (IAM), Select **+ Add**, Add role assignment.
-- Choose **Key Vault Administrator** in Role blade, select Next.
-- In Members blade, choose Assign access to **Managed identity**. Select members, choose the subscription your Synapse Workspace in. For Managed identity, select Synapse workspace, choose your workspace.
-- Select **Review + assign**.
+To use the Synapse workspace managed identity instead, grant it the same read access, configure an Azure Key Vault linked service, and call `mssparkutils.credentials.getSecret(vault_name, secret_name, linked_service_name)` directly.
 
 ### Quick Test
+
+Replace `mmlspark-build-keys` with your vault name (or Databricks scope name) and `ai-services-api-key` with the name of your Azure AI Services secret.
 
 
 ```python
@@ -95,7 +89,7 @@ from synapse.ml.core.platform import find_secret
 
 ai_service_key = find_secret(
     secret_name="ai-services-api-key", keyvault="mmlspark-build-keys"
-)  # use your own key vault name and api name
+)
 ai_service_location = "eastus"  # use your own AI service location
 
 df = spark.createDataFrame(

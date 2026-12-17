@@ -236,7 +236,7 @@ for i, (model_name, preds) in enumerate(model_preds):
     norm = Normalize()
     clrs = cmap(np.asarray(norm(err)))[:, :-1]
     axes[i].scatter(preds, target, s=60, c=clrs, edgecolors="#888888", alpha=0.75)
-    axes[i].plot((0, 60), (0, 60), line, color="#888888")
+    axes[i].plot((0, 60), (0, 60), linestyle="--", color="#888888")
     axes[i].set_xlabel("Predicted values")
     if i == 0:
         axes[i].set_ylabel("Actual values")

@@ -378,7 +378,7 @@ err = np.absolute(preds - target)
 norm = Normalize()
 clrs = cmap(np.asarray(norm(err)))[:, :-1]
 plt.scatter(preds, target, s=60, c=clrs, edgecolors="#888888", alpha=0.75)
-plt.plot((0, 6), (0, 6), line, color="#888888")
+plt.plot((0, 6), (0, 6), linestyle="--", color="#888888")
 axe.set_xlabel("Predicted values")
 axe.set_ylabel("Actual values")
 axe.set_title("Vowpal Wabbit")
