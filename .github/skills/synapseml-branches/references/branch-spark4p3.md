@@ -21,12 +21,14 @@ Treat non-version-specific fixes as candidates for master, Spark 4.0, and Spark 
 - Python `BinaryType` values are `bytes`, not Spark 4.0's `bytearray`.
   Preserve `ImageTransformer.toNDArray`'s `np.frombuffer` handling;
   `np.asarray(..., dtype=np.uint8)` treats `bytes` as a scalar string.
-- Align Python `3.15` pins with Fabric Spark 4.3 VHD (`Synapse-Conda`
-  `Environments/Spark43_fabric/default/Python/FabricCPU/Input.yml`):
-  `requests=2.34.2`, `pyarrow==26.0.1`, `pandas==3.1.1`, `mlflow==3.18.1`,
-  `onnxmltools==1.17.0`, and PEP 508 `x86_64`/`aarch64` markers for
-  `torch 2.15.0+cpu` (`cp315`) and `torchvision 0.29.2+cpu`. Preserve the
-  deliberate unpinned NumPy policy rather than importing master's pin.
+- Compare Python `3.15`, requests, pandas and the Azure Blob SDK with
+  `Synapse-Conda` under `Environments/Spark43_fabric`. Check each architecture
+  separately. The VHD can use an older package than the source manifest.
+- PyArrow, MLflow, onnxmltools, PyTorch and TorchVision are additional
+  SynapseML test dependencies. Do not assume that Fabric includes them.
+  Keep NumPy unpinned. Use the CPU wheels for each Linux architecture.
+- Match R and devtools to Fabric. Keep `sparklyr` at `1.9.5` for compatibility
+  with `dbplyr` 2.6.
 - Horovod `0.28.1` has no Python 3.15 wheel yet. Keep `environment.yml` free of
   the `cp313` Horovod wheel and rely on `synapse.ml.dl._horovod` optional
   imports/stubs until a Python 3.15 wheel is published. Databricks GPU E2E
@@ -54,12 +56,19 @@ Treat non-version-specific fixes as candidates for master, Spark 4.0, and Spark 
     `TARGETARCH` and download Miniconda via `$(uname -m)`.
   - `project/OnnxRuntimeDependency.scala` pins `onnxruntime:1.17.3`, which
     bundles `linux-aarch64` natives.
-  - Maven Central `lightgbmlib:3.3.510`, `vw-jni:9.3.0`, and `opencv:3.2.0-1`
-    remain x86-64-only (tracked in ADO `5855382`; actionable ARM64 diagnostics
-    land on `master` via `microsoft/SynapseML#2858` and flow here by merging
-    `master`). On Azure Linux 4 (`glibc 2.41+`), `BBC-VHD` clears OpenCV's
-    legacy `GNU_STACK` execstack bit in
-    `Components/MMLSpark/spark43/clear-opencv-execstack.py`.
+  - The published `synapseml-lightgbm` jar supplies the Linux ARM64 libraries
+    that `lightgbmlib:3.3.510` lacks. For local builds, follow the
+    [native build instructions](../../../../tools/native/lightgbm/README.md).
+    Check both the production jar and a model that makes distinct predictions.
+  - OpenCV `4.9.0-0` uses the `ARMv8` resource directory, not `aarch64`.
+    Check the VHD for an older OpenCV jar before you diagnose loader failures.
+  - `vw-jni:9.3.0` does not include a Linux ARM64 library.
+    [Build the matching library](../../../../tools/native/vw/README.md)
+    and install it on the driver and executors before Spark starts.
+    Verify the loaded path and predictions with `VowpalWabbitArmNativeSuite`.
+  - Run `sbt codegen verifyPythonPackaging` in that order on a clean checkout.
+    The full generator creates the parent directories for the Python package.
+    Check `ImageTransformer` persistence with the port's Python and runtime JDK.
 - Petastorm's local and worker-side compatibility paths are shared Spark 4
   requirements, not an interpreter-specific workaround.
 - SAR uses `Seq[Row]` affinity pairs here, matching Spark 4.1.
@@ -69,8 +78,9 @@ Treat non-version-specific fixes as candidates for master, Spark 4.0, and Spark 
 - Fabric workspace runtime maps Spark `4.3` to Fabric Runtime `2.1` in
   `FabricWorkspaceRuntime.scala`, with an isolated `spark4.3-scala2.13`
   workspace name in `FabricTestConstants.scala`.
-- Fabric runtime availability is separate from this branch's support. Check the
-  job condition and workspace Spark selection in `FabricOperations.scala`;
-  a disabled job or mismatched selection is not Spark 4.3 evidence.
+- Check the actual Spark version, Python version, architecture and jar sources
+  in each Fabric job. During the runtime transition, different environments
+  can map the same runtime identifier to different Spark versions.
+  An x64 job does not prove ARM64 support.
 - Check streaming-suite scheduling and shared GPU capacity as described in the
   common rules. Replay compilation is not full Spark 4.3 validation.
