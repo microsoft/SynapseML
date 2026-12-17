@@ -491,7 +491,8 @@ def test_fabric_snapshot_is_private_to_one_build_and_job_attempt():
     data = yaml.safe_load(_pipeline_text())
     fabric = next(job for job in _jobs(data["jobs"]) if job["job"] == "FabricE2E")
     variable = "SYNAPSEML_FABRIC_SNAPSHOT_ID"
-    assert fabric["variables"].pop(variable) == "$(Build.BuildId)-$(System.JobAttempt)"
+    snapshot_id = fabric["variables"].pop(variable)
+    assert snapshot_id == "$(Build.BuildId)-$(System.JobAttempt)"
     # Only the evidence collector may read the variable in the pipeline itself.
     collector = next(
         step
@@ -1229,7 +1230,7 @@ def test_internal_python_installs_one_candidate_wheel_before_packaging(tmp_path)
     script = steps[index]["bash"]
     output = tmp_path / "target/scala-2.13/generated/package/python"
     output.mkdir(parents=True)
-    wheel = output / "synapseml-1.2.1+spark4.1-py2.py3-none-any.whl"
+    wheel = output / "synapseml-99.8.7+spark4.1-py2.py3-none-any.whl"
     commands = r"""
         conda() {
             case "$1" in
@@ -1249,7 +1250,7 @@ def test_internal_python_installs_one_candidate_wheel_before_packaging(tmp_path)
         tmp_path / "tools/ci/get_python_version.sh",
     )
 
-    def run(version="1.2.1-spark4.1"):
+    def run(version="99.8.7-spark4.1"):
         return subprocess.run(
             ["bash", "-c", commands + script],
             cwd=tmp_path,
@@ -1267,7 +1268,8 @@ def test_internal_python_installs_one_candidate_wheel_before_packaging(tmp_path)
         result = run()
         assert result.returncode != 0
         assert (
-            f"Expected one OSS wheel for 1.2.1-spark4.1, found {count}" in result.stderr
+            f"Expected one OSS wheel for 99.8.7-spark4.1, found {count}"
+            in result.stderr
         )
         for path in paths:
             assert path.relative_to(tmp_path).as_posix() in result.stderr
@@ -1282,13 +1284,13 @@ def test_internal_python_installs_one_candidate_wheel_before_packaging(tmp_path)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
         "conda create --yes -n synapseml -c conda-forge python=3.13 setuptools wheel",
-        'sbt [set ThisBuild / version := "1.2.1-spark4.1"]',
+        'sbt [set ThisBuild / version := "99.8.7-spark4.1"]',
         "sbt [packageSynapseML]",
         "conda shell.bash hook",
         "synapseml-internal python -m pip install --no-index --no-deps --force-reinstall "
         + wheel.relative_to(tmp_path).as_posix(),
     ]
-    stale = output / "synapseml-1.1.3-py2.py3-none-any.whl"
+    stale = output / "synapseml-99.8.6-py2.py3-none-any.whl"
     stale.touch()
     reject_wheels(2, wheel, stale)
 
@@ -1316,11 +1318,11 @@ def test_internal_python_isolates_typing_from_spark_tests():
 @pytest.mark.parametrize(
     "oss_version,installed_version",
     [
-        ("1.2.1", "1.2.1"),
-        ("1.2.1-spark4.1", "1.2.1+spark4.1"),
+        ("99.8.7", "99.8.7"),
+        ("99.8.7-spark4.1", "99.8.7+spark4.1"),
         (
-            "1.2.0-python3.13-4-42b2e4df-SNAPSHOT",
-            "1.2.0+python3.13.4.42b2e4df.snapshot",
+            "99.8.6-python3.13-4-42b2e4df-SNAPSHOT",
+            "99.8.6+python3.13.4.42b2e4df.snapshot",
         ),
     ],
 )
@@ -1369,10 +1371,10 @@ def test_internal_python_rejects_a_stale_version_or_shadowed_helper(
     result = run(oss_version)
     assert result.returncode == 0, result.stderr
     assert f"Verified SynapseML {installed_version} from {installed}" in result.stdout
-    stale = run("1.2.0-python3.13-3-abcdef12-SNAPSHOT")
+    stale = run("99.8.6-python3.13-3-abcdef12-SNAPSHOT")
     assert stale.returncode != 0
     assert (
-        "Internal must import the OSS candidate 1.2.0+python3.13.3.abcdef12.snapshot"
+        "Internal must import the OSS candidate 99.8.6+python3.13.3.abcdef12.snapshot"
         in stale.stderr
     )
     assert f"installed {installed_version} from {installed}" in stale.stderr
