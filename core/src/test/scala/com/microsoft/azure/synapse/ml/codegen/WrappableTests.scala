@@ -11,6 +11,7 @@ import org.apache.spark.ml.regression.{RegressionModel, Regressor}
 import org.apache.spark.ml.util.Identifiable
 import org.apache.spark.sql.Dataset
 
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 
 class WrappableTests extends TestBase {
@@ -22,8 +23,8 @@ class WrappableTests extends TestBase {
             "1.0.0", "1.0.0", "1.0.0", "synapseml-test")
         first.makePyFile(conf)
         val folder = conf.pySrcDir.toPath.resolve("synapse/ml/featurize")
-        val runtime = Files.readString(folder.resolve("ValueIndexerModel.py"))
-        val stub = Files.readString(folder.resolve("ValueIndexerModel.pyi"))
+        val runtime = new String(Files.readAllBytes(folder.resolve("ValueIndexerModel.py")), StandardCharsets.UTF_8)
+        val stub = new String(Files.readAllBytes(folder.resolve("ValueIndexerModel.pyi")), StandardCharsets.UTF_8)
         assert(!runtime.contains("stage_one_output"))
         assert(runtime.contains("""self._setDefault(inputCol="input")"""))
         assert(runtime.contains("""self._set_uid_default("outputCol")"""))

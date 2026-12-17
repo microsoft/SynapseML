@@ -187,7 +187,7 @@ JVM artifacts, and launch Python:
 
 ```bash
 conda activate synapseml
-sbt installPipPackage
+sbt installPipPackage publishM2
 python
 ```
 
@@ -214,11 +214,11 @@ The output should contain one `text` column with the value `hello`. This checks
 that a SynapseML transformer can run through its Python wrapper and JVM class,
 not just that the Python package can be imported.
 
-The helper starts local Spark and configures it with the versioned SynapseML
-package coordinate and the repository needed to resolve it. Run it as the same
-user that built the package so Spark can find the artifacts produced by
-`publishLocal` in the local Ivy repository. The first launch needs network
-access to download dependencies that are not already cached.
+For a local snapshot, `init_spark()` looks for the aggregate POM and module
+JARs in the local Maven repository (`~/.m2/repository`). Run `installPipPackage`
+and `publishM2` in the same sbt session so the wheel and JVM artifacts have
+the same version. Start Python as the same user. The first launch needs
+network access to download dependencies that are not already cached.
 Do not copy the built JARs into `pyspark/jars`: that bypasses dependency
 resolution and can leave required libraries, such as `spray-json`, off the JVM
 classpath.
