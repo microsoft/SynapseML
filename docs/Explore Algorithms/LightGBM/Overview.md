@@ -295,6 +295,14 @@ present, it takes precedence over `deviceType`. A native-effective value of `cud
 always rejected. If a requested OpenCL accelerator is unavailable, SynapseML reports that
 the bundled native is CPU-only and identifies the custom-library configuration required.
 
+#### Linux ARM64 (aarch64)
+
+The published `synapseml-lightgbm` jar includes CPU libraries for training and prediction
+on Linux ARM64. These libraries match the native interface of `lightgbmlib` 3.3.510.
+Install glibc 2.28 or later and the GNU OpenMP runtime (`libgomp.so.1`) on each node.
+Local builds omit the ARM64 libraries unless you set `SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR`.
+On Windows or macOS, use x64 compute for LightGBM.
+
 ### Architecture
 
 LightGBM on Spark uses the Simple Wrapper and Interface Generator (SWIG)
