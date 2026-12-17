@@ -305,31 +305,14 @@ override the existing SynapseML packages:
 
 ## Docker
 
-The easiest way to evaluate SynapseML is via our pre-built Docker container.  To
-do so, run the following command:
-
-```bash
-docker run -it -p 8888:8888 -e ACCEPT_EULA=yes mcr.microsoft.com/mmlspark/release
-```
-
-Navigate to <http://localhost:8888/> in your web browser to run the sample
-notebooks.  See the [documentation](../../Reference/Docker Setup.md) for more on Docker use.
-
-> To read the EULA for using the docker image, run
-``` bash
-docker run -it -p 8888:8888 mcr.microsoft.com/mmlspark/release eula
-```
-
+To try the notebooks in Jupyter, [build the demo image locally](../Reference/Docker%20Setup.md)
+from the checkout for your Spark runtime. A SynapseML release tag does not
+guarantee a matching container image in the registry.
 
 ## Building from source
 
-SynapseML has recently transitioned to a new build infrastructure.
-For detailed developer docs, see the [Developer Readme](../../Reference/Docker%20Setup)
-
-If you're an existing SynapseML developer, you'll need to reconfigure your
-development setup. We now support platform independent development and
-better integrate with intellij and SBT.
-If you encounter issues, reach out to our support email!
+See [Developer Setup](../Reference/Developer%20Setup.md) for the JDK and
+build tools required by your branch.
 
 ## R (Beta)
 
