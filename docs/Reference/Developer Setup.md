@@ -7,7 +7,11 @@ description: Developer Setup
 
 # SynapseML Development Setup
 
-1. [Install JDK 17](https://adoptium.net/temurin/releases/?version=17)
+1. Install the JDK for the branch you're building:
+    - `master` (Spark 3.5): [JDK 11](https://adoptium.net/temurin/releases/?version=11).
+    - Spark 4.x branches: [JDK 17](https://adoptium.net/temurin/releases/?version=17).
+    - Set `JAVA_HOME` and put its `bin` directory first on `PATH`. Check `java -version`
+      before running sbt. Use the same JDK for the project and sbt in IntelliJ.
 1. [Install SBT](https://www.scala-sbt.org/1.x/docs/Setup.html)
 1. Fork the repository on GitHub
     - See how to here: [Fork a repo - GitHub Docs](https://docs.github.com/en/get-started/quickstart/fork-a-repo)

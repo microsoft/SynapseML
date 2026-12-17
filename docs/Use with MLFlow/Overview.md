@@ -56,15 +56,15 @@ Follow this document to create [AML workspace](https://learn.microsoft.com/en-us
 Set up connection
 ```python
 
-#AML workspace authentication using linked service
-from notebookutils.mssparkutils import azureML
+#AML workspace authentication using linked service
+from notebookutils.mssparkutils import azureML
 linked_service_name = "YourLinkedServiceName"
-ws = azureML.getWorkspace(linked_service_name)
+ws = azureML.getWorkspace(linked_service_name)
 mlflow.set_tracking_uri(ws.get_mlflow_tracking_uri())
 
-#Set MLflow experiment. 
-experiment_name = "synapse-mlflow-experiment"
-mlflow.set_experiment(experiment_name) 
+#Set MLflow experiment.
+experiment_name = "synapse-mlflow-experiment"
+mlflow.set_experiment(experiment_name)
 ```
 
 #### Use MLFlow in Synapse without a Linked Service
