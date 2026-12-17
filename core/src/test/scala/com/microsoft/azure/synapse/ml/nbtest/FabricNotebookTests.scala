@@ -181,10 +181,13 @@ class FabricNotebookTests extends TestBase with HasFabricNotebookTestConnection 
   protected def notebookTimeout: Duration =
     Duration(fabric.timeoutInMillis.toLong, TimeUnit.MILLISECONDS)
 
+  protected def nativeManifest: Option[String] = None
+
   protected def runNotebook(notebookFile: File, storeId: String): String =
     withTrackedArtifact(fabric.createSJDArtifact(notebookFile.getPath)) { artifactId =>
       val notebookBlobPath = fabric.uploadNotebookToAzure(notebookFile)
-      fabric.updateSJDArtifact(notebookBlobPath, artifactId, storeId)
+      fabric.updateSJDArtifact(notebookBlobPath, artifactId, storeId,
+        includePackages = true, nativeManifest = nativeManifest)
       blocking { Thread.sleep(3000) } //scalastyle:ignore
       val jobInstanceId = fabric.submitJob(artifactId)
       blocking { Thread.sleep(10000) } //scalastyle:ignore
@@ -248,7 +251,7 @@ object FabricNotebookTests {
   private val StoreArtifactName = s"^(Lakehouse|Warehouse)\\d{14}(?:$UniqueArtifactId)?$$".r
   private val SJDArtifactName =
     s"^(.+)-\\d{8}-\\d{2}-\\d{2}-\\d{2}(?:-$UniqueArtifactId)?$$".r
-  private val TestSJDNames = (IncludedNotebooks :+ "OnePlusOne").toSet
+  private val TestSJDNames = IncludedNotebooks.toSet ++ Set("OnePlusOne", "fabric_native_x64")
 
   private[nbtest] def shutdownExecutor(executorService: ExecutorService): Unit = {
     shutdownExecutor(executorService, ExecutorShutdownTimeoutSeconds, TimeUnit.SECONDS)

@@ -13,9 +13,11 @@ import java.util.UUID
   * Helper to spin up spanning tree coordinator for AllReduce.
   */
 class VowpalWabbitClusterUtil(quiet: Boolean) {
-  val spanningTree = new ClusterSpanningTree(0, quiet)
-
-  spanningTree.start()
+  val spanningTree: ClusterSpanningTree = VowpalWabbitNativeSupport.withNativeSupport {
+    val tree = new ClusterSpanningTree(0, quiet)
+    tree.start()
+    tree
+  }
 
   private val driverHostAddress = ClusterUtil.getDriverHost(SparkSession.active)
   private val port = spanningTree.getPort

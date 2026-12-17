@@ -743,6 +743,8 @@ class FabricTestArtifactTrackerSuite extends AnyFunSuite with FabricTestArtifact
       "ExploreAlgorithmsRegressionQuickstartTrainRegressor-20260808-01-09-17-" +
         "0123456789abcdef0123456789abcdef"))
     assert(FabricNotebookTests.isTestArtifactName("OnePlusOne-20260808-01-09-17"))
+    assert(FabricNotebookTests.isTestArtifactName("fabric_native_x64-20260808-01-09-17-" +
+      "0123456789abcdef0123456789abcdef"))
     assert(!FabricNotebookTests.isTestArtifactName("LakehouseForManualTesting"))
     assert(!FabricNotebookTests.isTestArtifactName(
       "Lakehouse20260808010917-not-a-unique-id"))
