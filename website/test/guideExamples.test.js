@@ -34,13 +34,14 @@ function read(root, file) {
   return fs.readFileSync(path.join(root, file), 'utf8');
 }
 
-function algorithm(root, name) {
+function algorithm(root, name, cellType = 'markdown') {
   const file = `Explore Algorithms/${name}`;
   if (root === releaseDocs || fs.existsSync(path.join(root, `${file}.md`))) {
-    return read(root, `${file}.md`);
+    const guide = read(root, `${file}.md`);
+    return cellType === 'code' ? nodes(guide, 'code').map(block => block.value).join('\n') : guide;
   }
   return JSON.parse(read(root, `${file}.ipynb`)).cells
-    .filter(cell => cell.cell_type === 'markdown')
+    .filter(cell => cell.cell_type === cellType)
     .map(({source}) => Array.isArray(source) ? source.join('') : source)
     .join('\n\n');
 }
@@ -121,7 +122,15 @@ function checkRecommendation(root) {
 function checkMlflow(root) {
   const blocks = nodes(read(root, 'Use with MLFlow/Overview.md'), 'code')
     .filter(block => block.lang === 'python');
-  assert.ok(blocks.length);
+  const code = blocks.map(block => block.value).join('\n');
+  assert.match(code, /mlflow\.spark\.save_model\(lightgbm_model,/);
+  assert.match(code, /mlflow\.spark\.log_model\(lightgbm_model,/);
+  assert.match(code, /mlflow\.spark\.load_model\(["']lightgbm_model["']\)/);
+  const start = blocks.findIndex(({value}) => value.includes('setSubscriptionKey('));
+  assert.notEqual(start, -1);
+  const authenticated = blocks.slice(start).map(block => block.value).join('\n');
+  assert.match(authenticated, /\.transform\(/);
+  assert.doesNotMatch(authenticated, /mlflow\.|\.(?:save|write)\(/);
   for (const {value} of blocks) {
     execFileSync(process.platform === 'win32' ? 'python' : 'python3', [
       '-c', 'import sys; compile(sys.stdin.buffer.read(), "MLflow example", "exec")',
@@ -141,6 +150,9 @@ function checkApiGuides(root) {
   const services = apiLinks('AI Services/Overview');
   const scala = services.filter(url => url.startsWith(`${apiRoot}scala/`));
   assert.ok(scala.some(url => url.endsWith('/services/form/GetCustomModel.html')));
+  assert.ok(scala.some(url => url.endsWith('/services/vision/ReadImage.html')));
+  assert.ok(!services.some(url => url.includes('RecognizeText')));
+  assert.match(algorithm(root, 'AI Services/Overview'), /analyzeResult\.readResults/);
   for (const url of scala) {
     const [, folder, symbol] = url.match(/\/scala\/com\/microsoft\/azure\/(.+)\/(\w+)\$?\.html$/);
     const pkg = folder.replaceAll('/', '.');
@@ -152,6 +164,28 @@ function checkApiGuides(root) {
   apiLinks('Regression/Quickstart - Data Cleaning');
   apiLinks('Regression/Quickstart - Train Regressor');
   apiLinks('Other Algorithms/Cyber ML');
+}
+
+function checkFlightCategories(root) {
+  const code = algorithm(root, 'Regression/Quickstart - Data Cleaning', 'code');
+  const fit = code.match(/(\w+)\s*=\s*StringIndexer\(([^)]*)\)\.fit\(train\)/);
+  assert.ok(fit, 'fit the multi-column indexer on training data');
+  assert.match(fit[2], /inputCols\s*=\s*categoricalCols\b/);
+  assert.match(fit[2], /outputCols\s*=\s*\[.*for \w+ in categoricalCols\]/);
+  assert.match(fit[2], /handleInvalid\s*=\s*["']keep["']/);
+  function encoded(split) {
+    const result = code.match(new RegExp(
+      `(\\w+)\\s*=\\s*${fit[1]}\\.transform\\(${split}\\)\\.drop\\(\\*categoricalCols\\)`,
+    ));
+    assert.ok(result, `encode ${split} and drop the original columns`);
+    return result[1];
+  }
+  const train = encoded('train');
+  const test = encoded('test');
+  assert.notEqual(train, test);
+  assert.match(code, new RegExp(`TrainRegressor\\([^)]*\\)\\.fit\\(${train}\\)`));
+  assert.ok(code.includes(`model.transform(${test})`));
+  assert.doesNotMatch(code, /\.fit\(test\)|(?:convertTo\s*=|setConvertTo\()\s*["']toCategorical["']/);
 }
 
 function checkContentUnderstanding(root) {
@@ -167,7 +201,12 @@ function checkContentUnderstanding(root) {
 for (const [label, root] of [['source', docs], ['published', releaseDocs]]) {
   test(`${label}: anomalous access selects the matching Spark artifact and installation guide`, () => checkAnomalousAccess(root));
   test(`${label}: Python and Scala SAR examples select Jaccard`, () => checkRecommendation(root));
-  test(`${label}: MLflow Python examples compile without execution`, () => checkMlflow(root));
+  test(`${label}: only the credential-free LightGBM example persists models`, () => checkMlflow(root));
+  test(`${label}: flight data uses training categories for both splits`, () => checkFlightCategories(root));
+  test(`${label}: Spark Serving does not recommend SSH key links`, () => {
+    const guide = read(root, 'Deploy Models/Overview.md');
+    assert.doesNotMatch(guide, /forwarding\.(?:enabled|username|sshport|sshHost|keySas|keyDir)|GatewayPorts\s+yes/i);
+  });
   test(`${label}: API links use the release and corresponding Python symbols`, () => checkApiGuides(root));
   test(`${label}: Content Understanding links to the Scala source`, () => checkContentUnderstanding(root));
 }

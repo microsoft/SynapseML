@@ -35,6 +35,9 @@ class FeaturizeSpec(unittest.TestCase):
         loaded.setParams(outputCol="chosen")
         loaded.setParams()
         self.assertEqual(loaded.getOutputCol(), "chosen")
+        loaded.setParams(outputCol=None)
+        self.assertTrue(loaded.isSet(loaded.outputCol))
+        self.assertIsNone(loaded.getOutputCol())
         loaded.clear(loaded.outputCol)
         self.assertEqual(loaded.getOutputCol(), expected)
 

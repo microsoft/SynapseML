@@ -11,6 +11,10 @@ Bash at the root of your SynapseML checkout. The demo copies the notebooks
 from `docs/` and downloads Spark. It does **not** compile the checkout or
 require a published SynapseML container image.
 
+The demo requires `linux/amd64`: the Dockerfile uses an x86-64 Miniconda
+installer and an amd64 Java installation. On ARM64 hosts, enable amd64
+emulation in Docker before building and running the image.
+
 Choose the checkout for your Spark runtime. For example, use `master` for
 SynapseML 1.2.1 on Spark 3.5, or `spark4.1` for Spark 4.1. The Dockerfile
 selects Spark and the notebook startup script selects the Scala binary version.
@@ -31,6 +35,7 @@ Maven version for the same Spark and Scala pair. Keep the full suffix on Spark
 ```bash
 image="synapseml-demo:$version"
 docker build -f tools/docker/demo/Dockerfile \
+  --platform linux/amd64 \
   --build-arg PYTHON_VERSION="$(bash tools/ci/get_python_version.sh)" \
   --build-arg SYNAPSEML_VERSION="$version" \
   -t "$image" .
@@ -44,6 +49,7 @@ filename of Spark's bundled Py4J archive before Python starts.
 
 ```bash
 docker run --rm -it --pull=never \
+  --platform linux/amd64 \
   -p 127.0.0.1:8888:8888 -p 127.0.0.1:4040:4040 \
   "$image" bash -c '
     py4j=("$SPARK_HOME"/python/lib/py4j-*.zip)

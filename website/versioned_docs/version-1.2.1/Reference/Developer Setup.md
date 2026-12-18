@@ -77,9 +77,10 @@ repository-owned test items only when both their creation and last-update times
 are strictly older than 24 hours, measured in UTC. It uses the existing Fabric
 integration account and workspace environment variables.
 
-CI runs a named `Fabric cleanup preflight` task after authentication and build
-setup, then runs E2E only if that task succeeds. Cleanup results and phase
-metadata are retained even if E2E is skipped or fails.
+Spark 4.0 disables Fabric E2E. When CI selects Fabric E2E on `master` or
+`spark4.1`, it runs `Fabric cleanup preflight` after authentication and
+build setup. The tests run only if cleanup succeeds. CI retains cleanup
+results and phase metadata even if the tests are skipped or fail.
 
 Each smoke and notebook suite performs its own cached preflight before creating
 its first Fabric resource, both in CI and when run directly. CI therefore runs
@@ -179,15 +180,14 @@ Installs generated python wheel into existing env
 
 ### Run a local build from PySpark
 
-After preparing the conda environment above, run these commands from the
-repository root to build and install the Python package, publish its matching
-JVM artifacts, and launch Python:
+From the repository root, run `conda activate synapseml`. Select the command
+for your checkout to install the wheel and publish its matching JVM artifacts:
 
-```bash
-conda activate synapseml
-sbt installPipPackage
-python
-```
+- Spark 3.5 (`master`): `sbt installPipPackage` runs `publishLocal` and
+  puts the artifacts in the local Ivy repository.
+- Spark 4.x: `sbt installPipPackage publishM2` puts the aggregate POM and
+  module JARs in the local Maven repository (`~/.m2/repository`). Run both
+  tasks in one sbt session so the wheel and JVM versions match.
 
 Use a fresh Python process or notebook kernel, and call `init_spark()` before
 creating any other Spark session or context. If Spark has already started,
@@ -212,11 +212,9 @@ The output should contain one `text` column with the value `hello`. This checks
 that a SynapseML transformer can run through its Python wrapper and JVM class,
 not just that the Python package can be imported.
 
-The helper starts local Spark and configures it with the versioned SynapseML
-package coordinate and the repository needed to resolve it. Run it as the same
-user that built the package so Spark can find the artifacts produced by
-`publishLocal` in the local Ivy repository. The first launch needs network
-access to download dependencies that are not already cached.
+Start Python as the user who built the package so `init_spark()` can find
+the local artifacts. The first launch needs network access to download
+dependencies that are not already cached.
 Do not copy the built JARs into `pyspark/jars`: that bypasses dependency
 resolution and can leave required libraries, such as `spray-json`, off the JVM
 classpath.
@@ -246,6 +244,10 @@ Publishes Jar to SynapseML's Azure blob-based Maven repo. (Requires Keys)
 ### `publishLocal`
 
 Publishes library to the local Ivy repository
+
+### `publishM2`
+
+Publishes the JVM artifacts to the local Maven repository.
 
 ### `publishDocs`
 

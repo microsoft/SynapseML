@@ -5,11 +5,9 @@ status: stable
 ---
 ## Regression -  Flight Delays with DataCleaning
 
-In this example, we will demonstrate the use of `DataConversion()` in two
-ways.  First, to convert the data type of several columns after the dataset
-has been read in to the Spark DataFrame instead of specifying the data types
-as the file is read in.  Second, to convert columns to categorical columns
-instead of iterating over the columns and applying the `StringIndexer`.
+Use `DataConversion` to cast numeric columns after loading the flight data.
+Then fit a `StringIndexer` on the training set to encode categorical features
+consistently when training and scoring the regressor.
 
 This sample demonstrates how to use the following APIs:
 - [`TrainRegressor`
@@ -89,12 +87,11 @@ train, test = flightDelay.randomSplit([0.75, 0.25])
 
 Create a regressor model and train it on the dataset.
 
-First, use `DataConversion` to convert the columns `Carrier`, `DepTimeBlk`,
-and `ArrTimeBlk` to categorical data.  Recall that in Notebook 102, this
-was accomplished by iterating over the columns and converting the strings
-to index values using the `StringIndexer` API.  The `DataConversion` API
-simplifies the task by allowing you to specify all columns that will have
-the same end type in a single command.
+Fit one multi-column `StringIndexer` on the training set only. Reuse it for
+both splits so a carrier or time block always has the same index, even if
+some categories are missing from the test set. `handleInvalid="keep"` assigns
+unseen or null values to an extra category in each column instead of dropping
+rows. Remove the original strings so the regressor uses only their indices.
 
 Create a LinearRegression model using the Limited-memory BFGS solver
 (`l-bfgs`), an `ElasticNet` mixing parameter of `0.3`, and a `Regularization`
@@ -104,15 +101,19 @@ Train the model with the `TrainRegressor` API fit on the training dataset.
 
 
 ```python
-from synapse.ml.train import TrainRegressor, TrainedRegressorModel
+from synapse.ml.train import TrainRegressor
+from pyspark.ml.feature import StringIndexer
 from pyspark.ml.regression import LinearRegression
 
-trainCat = DataConversion(
-    cols=["Carrier", "DepTimeBlk", "ArrTimeBlk"], convertTo="toCategorical"
-).transform(train)
-testCat = DataConversion(
-    cols=["Carrier", "DepTimeBlk", "ArrTimeBlk"], convertTo="toCategorical"
-).transform(test)
+categoricalCols = ["Carrier", "DepTimeBlk", "ArrTimeBlk"]
+indexer = StringIndexer(
+    inputCols=categoricalCols,
+    outputCols=[col + "Index" for col in categoricalCols],
+    handleInvalid="keep",
+).fit(train)
+trainCat = indexer.transform(train).drop(*categoricalCols)
+testCat = indexer.transform(test).drop(*categoricalCols)
+
 lr = LinearRegression().setRegParam(0.1).setElasticNetParam(0.3)
 model = TrainRegressor(model=lr, labelCol="ArrDelay").fit(trainCat)
 ```

@@ -19,6 +19,12 @@ coordinate.
 | Support | [![Gitter](https://badges.gitter.im/Microsoft/MMLSpark.svg)](https://gitter.im/Microsoft/MMLSpark?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge) [![Mail](https://img.shields.io/badge/mail-synapseml--support-brightgreen)](mailto:synapseml-support@microsoft.com)                                                                                                                                                                                                  |
 | Binder  | [Spark 3.5](https://mybinder.org/v2/gh/microsoft/SynapseML/v1.2.1?labpath=docs) &middot; [Spark 4.0](https://mybinder.org/v2/gh/microsoft/SynapseML/v1.2.1-spark4.0?labpath=docs) &middot; [Spark 4.1](https://mybinder.org/v2/gh/microsoft/SynapseML/v1.2.1-spark4.1?labpath=docs) |
 | Usage | [![Downloads](https://static.pepy.tech/badge/synapseml)](https://pepy.tech/project/synapseml) |
+
+**Binder:** The startup script requests the JVM package, not the Python wheel.
+Once the release is published, run `%pip install synapseml==1.2.1` in a notebook
+cell in each fresh session. Restart the kernel, then verify the installation with
+`from synapse.ml.lightgbm import LightGBMRegressor` before running the examples.
+
 <!-- markdownlint-disable MD033 -->
 <details open>
 <summary>
