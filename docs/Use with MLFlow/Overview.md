@@ -162,38 +162,33 @@ with mlflow.start_run():
 
 ### Azure AI Services
 
+Keep authenticated stages in memory. Spark can save the subscription key
+along with other stage parameters, including when MLflow logs a Spark model.
+Do not save or log the stage or a pipeline that contains it. Use the
+credential-free LightGBM example above to practice saving, logging, and reloading.
+
+For in-memory scoring, supply `COGNITIVE_API_KEY` through your environment's
+secret manager and set the location to your Azure AI resource's region.
+
 ```python
-import mlflow
-from synapse.ml.services import *
+import os
+from synapse.ml.services.language import AnalyzeText
 
-with mlflow.start_run():
+df = spark.createDataFrame([
+    ("I am so happy today, it's sunny!",),
+    ("I am frustrated by this rush hour traffic",),
+], ["text"])
 
-    text_key = "YOUR_COG_SERVICE_SUBSCRIPTION_KEY"
-    df = spark.createDataFrame([
-    ("I am so happy today, its sunny!", "en-US"),
-    ("I am frustrated by this rush hour traffic", "en-US"),
-    ("The cognitive services on spark aint bad", "en-US"),
-    ], ["text", "language"])
+sentiment_model = (
+    AnalyzeText()
+    .setKind("SentimentAnalysis")
+    .setSubscriptionKey(os.environ["COGNITIVE_API_KEY"])
+    .setLocation("eastus")
+    .setLanguage("en")
+    .setTextCol("text")
+    .setOutputCol("prediction")
+    .setErrorCol("error")
+)
 
-    sentiment_model = (TextSentiment()
-                .setSubscriptionKey(text_key)
-                .setLocation("eastus")
-                .setTextCol("text")
-                .setOutputCol("prediction")
-                .setErrorCol("error")
-                .setLanguageCol("language"))
-
-    display(sentiment_model.transform(df))
-
-    mlflow.spark.save_model(sentiment_model, "sentiment_model")
-    mlflow.spark.log_model(sentiment_model, "sentiment_model")
-
-    output_df = mlflow.spark.load_model("sentiment_model").transform(df)
-    display(output_df)
-
-    # In order to call the predict function successfully you need to specify the
-    # outputCol name as `prediction`
-    prediction = mlflow.pyfunc.load_model("sentiment_model").predict(df.toPandas())
-    prediction = list(map(str, prediction))
-    mlflow.log_param("prediction", ",".join(prediction))
+sentiment_model.transform(df).select("prediction", "error").show()
 ```

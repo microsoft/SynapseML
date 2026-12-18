@@ -175,43 +175,10 @@ In the future, we'll include options to dynamically spin up and manage a load ba
 
 #### Databricks Setup
 
-Databricks is a managed architecture and they've restricted
-all incoming traffic to the nodes of the cluster.
-If you create a web service in your databricks cluster (head or worker nodes),
-your cluster can communicate with the service, but the outside world can't.
-However, in the future, Databricks will support Virtual Network Injection, so problem will not arise.
-In the meantime, you must use SSH tunneling to forward the services to another machine(s)
-to act as a networking gateway. This machine can be any machine that accepts SSH traffic and requests.
-We have included settings to automatically configure this SSH tunneling for convenience.
-
-##### Linux Gateway Setup - Azure
-
-1.  [Create a Linux VM using SSH](https://docs.microsoft.com/en-us/azure/virtual-machines/linux/quick-create-portal)
-2.  [Open ports 8000-9999 from the Azure portal](https://docs.microsoft.com/en-us/azure/virtual-machines/windows/nsg-quickstart-portal)
-3.  Open the port on the firewall on the VM
-    ```$xslt
-    firewall-cmd --zone=public --add-port=8000-10000/tcp --permanent
-    firewall-cmd --reload
-    echo "GatewayPorts yes" >> /etc/ssh/sshd_config
-    service ssh --full-restart
-    ```
-4.  Add your private key to a private container in [Azure Storage Blob](https://docs.microsoft.com/en-us/azure/storage/common/storage-quickstart-create-account?toc=%2Fazure%2Fstorage%2Fblobs%2Ftoc.json&tabs=portal).
-5.  Generate a SAS link for your key and save it.
-6.  Include the following parameters on your reader to configure the SSH tunneling:
-        serving_inputs = (spark.readStream.continuousServer()
-          .option("numPartitions", 1)
-          .option("forwarding.enabled", True)  # enable ssh forwarding to a gateway machine
-          .option("forwarding.username", "username")
-          .option("forwarding.sshHost", "ip or dns")
-          .option("forwarding.keySas", "SAS url from the previous step")
-          .address("localhost", 8904, "my_api")
-          .load()
-
-This setup will make your service require an extra jump and affect latency.
-It's important to pick a gateway that has good connectivity to your spark cluster.
-For best performance and ease of configuration, we suggest using Spark Serving
-on an open cluster environment such as Kubernetes, Mesos, or Azure Batch.
-
+If your cluster restricts inbound traffic, use your workspace's approved
+private networking options. Leave built-in SSH forwarding disabled: it does
+not verify the gateway's host key. Never put private key download links in
+Spark reader options, which can appear in job diagnostics.
 
 ## Parameters
 
@@ -220,9 +187,3 @@ on an open cluster environment such as Kubernetes, Mesos, or Azure Batch.
 | host                | The host to spin up a server on                                                                                                                                                             | Yes       |               |                                                                                                       |
 | port                | The starting port when creating the web services.  Web services will increment this port several  times to find an open port.  In the future, the flexibility of this param will be expanded | yes       |               |                                                                                                       |
 | name                | The Path of the api a user would call. The format is `hostname:port/name`                                                                                                                   | yes       |               |                                                                                                       |
-| forwarding.enabled  | Whether to forward the services to a gateway machine                                                                                                                                        | no        | false         | When you need to forward services out of  a protected network. Only Supported for Continuous Serving. |
-| forwarding.username | the username to connect to on the remote host                                                                                                                                               | no        |               |                                                                                                       |
-| forwarding.sshport  | the port to ssh connect to                                                                                                                                                                  | no        | 22            |                                                                                                       |
-| forwarding.sshHost  | the host of the gateway machine                                                                                                                                                             | no        |               |                                                                                                       |
-| forwarding.keySas   | A Secure access link that can be used to automatically download the required ssh private key                                                                                                | no        |               | Sometimes more convenient than a directory                                                            |
-| forwarding.keyDir   | A directory on the machines holding the private key                                                                                                                                         | no        | "~/.ssh"      | Useful if you can't send keys over the wire securely                                                  |
