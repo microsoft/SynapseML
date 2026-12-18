@@ -70,7 +70,7 @@ ocr.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.vision.OCR
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/OCR/test1.jpg"
 ).toDF("url")
@@ -141,7 +141,7 @@ ai.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.vision.AnalyzeImage
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   ("https://mmlspark.blob.core.windows.net/datasets/OCR/test1.jpg", "en"),
   ("https://mmlspark.blob.core.windows.net/datasets/OCR/test2.png", null),
@@ -221,7 +221,7 @@ ri.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.vision.ReadImage
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/OCR/test1.jpg",
   "https://mmlspark.blob.core.windows.net/datasets/OCR/test2.png",
@@ -288,7 +288,7 @@ celeb.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.vision.RecognizeDomainSpecificContent
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test2.jpg"
 ).toDF("url")
@@ -355,7 +355,7 @@ gt.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.vision.GenerateThumbnails
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df: DataFrame = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test1.jpg"
 ).toDF("url")
@@ -421,7 +421,7 @@ ti.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.vision.TagImage
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test1.jpg"
 ).toDF("url")
@@ -485,7 +485,7 @@ di.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.vision.DescribeImage
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test1.jpg"
 ).toDF("url")

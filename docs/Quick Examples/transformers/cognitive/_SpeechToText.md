@@ -47,7 +47,7 @@ import org.apache.commons.compress.utils.IOUtils
 import spark.implicits._
 import java.net.URL
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val audioBytes = IOUtils.toByteArray(new URL("https://mmlspark.blob.core.windows.net/datasets/Speech/test1.wav").openStream())
 
 val df: DataFrame = Seq(
@@ -118,7 +118,7 @@ import spark.implicits._
 import org.apache.commons.compress.utils.IOUtils
 import java.net.URL
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df: DataFrame = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/Speech/audio2.wav"
 ).toDF("url")

@@ -187,11 +187,20 @@ class ComplexParamsMixin(MLReadable):
         else:
             super().clear(param)
 
+    def _set_uid_default(self, name):
+        # Loading replaces the constructor's Java stage, so refresh these defaults on transfer.
+        if not hasattr(self, "_uid_default_names"):
+            self._uid_default_names = set()
+        self._uid_default_names.add(name)
+        param = self._java_obj.getParam(name)
+        self._setDefault(**{name: self._java_obj.getDefault(param).get()})
+
     def _transfer_params_from_java(self, include_defaults=False):
         """
         Transforms the embedded com.microsoft.azure.synapse.ml.core.serialize.params from the companion Java object.
         """
         sc = SparkContext._active_spark_context
+        uid_defaults = getattr(self, "_uid_default_names", ())
         for param in self.params:
             if self._java_obj.hasParam(param.name):
                 java_param = self._java_obj.getParam(param.name)
@@ -203,7 +212,11 @@ class ComplexParamsMixin(MLReadable):
                     java_param.getClass(),
                 )
                 is_service_param = self._is_service_param(java_param)
-                if include_defaults and not is_service_param and not is_complex_param:
+                if (
+                    (include_defaults or param.name in uid_defaults)
+                    and not is_service_param
+                    and not is_complex_param
+                ):
                     default = self._java_obj.getDefault(java_param)
                     if default.isDefined():
                         value = _java2py(sc, default.get())

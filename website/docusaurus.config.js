@@ -84,11 +84,11 @@ module.exports = async function createConfigAsync() {
                         },
                         {
                             label: 'Python API Reference',
-                            to: 'https://mmlspark.blob.core.windows.net/docs/1.0.13/pyspark/index.html',
+                            href: `https://mmlspark.blob.core.windows.net/docs/${version}/pyspark/index.html`,
                         },
                         {
                             label: 'Scala API Reference',
-                            to: 'https://mmlspark.blob.core.windows.net/docs/1.2.0/scala/index.html',
+                            href: `https://mmlspark.blob.core.windows.net/docs/${version}/scala/index.html`,
                         },
                     ],
                 },
