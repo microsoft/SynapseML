@@ -47,7 +47,7 @@ face.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.face.DetectFace
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df: DataFrame = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test2.jpg"
 ).toDF("url")
@@ -130,7 +130,7 @@ findSimilar.transform(faceIdDF).show()
 import com.microsoft.azure.synapse.ml.services.face.{DetectFace, FindSimilarFace}
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df: DataFrame = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test1.jpg",
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test2.jpg",
@@ -223,7 +223,7 @@ group.transform(faceIdDF).show()
 import com.microsoft.azure.synapse.ml.services.face.{DetectFace, GroupFaces}
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df: DataFrame = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test1.jpg",
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test2.jpg",
@@ -298,7 +298,7 @@ identifyFaces = (IdentifyFaces()
 import com.microsoft.azure.synapse.ml.services.face.IdentifyFaces
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val pgId = "PUT_YOUR_PERSON_GROUP_ID"
 
 val identifyFaces = (new IdentifyFaces()
@@ -373,7 +373,7 @@ verify.transform(faceIdDF2).show()
 import com.microsoft.azure.synapse.ml.services.face.{DetectFace, VerifyFaces}
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val df: DataFrame = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test1.jpg",
   "https://mmlspark.blob.core.windows.net/datasets/DSIR/test2.jpg",

@@ -4,6 +4,7 @@
 package com.microsoft.azure.synapse.ml.services.openai
 
 import com.microsoft.azure.synapse.ml.core.test.base.TestBase
+import com.microsoft.azure.synapse.ml.services.aifoundry.AIFoundryChatCompletion
 import org.apache.http.util.EntityUtils
 import org.apache.spark.sql.types.{ArrayType, DataType, StructType}
 import org.apache.spark.sql.{Row, functions => F}
@@ -11,6 +12,14 @@ import spray.json._
 
 class OpenAIChatCompletionToolsSuite extends TestBase {
   import spark.implicits._
+
+  test("Foundry inherited column defaults use the same UID without leaking it into Python") {
+    val first: OpenAIChatCompletion = new AIFoundryChatCompletion("foundry_one")
+    val second: OpenAIChatCompletion = new AIFoundryChatCompletion("foundry_two")
+    assert(first.getOutputCol === "foundry_one_output")
+    assert(first.getErrorCol === "foundry_one_error")
+    assert(first.generatedPythonClass === second.generatedPythonClass)
+  }
 
   test("Chat Completions nests function tools and named tool choice on the wire") {
     val transformer = new OpenAIChatCompletion()

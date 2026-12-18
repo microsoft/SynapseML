@@ -27,7 +27,7 @@ Spark 3.5 / Python 3.11:
 python -m pip install "synapseml==1.2.1" "pyspark>=3.5,<3.6"
 ```
 
-Spark 4.0 / Python 3.12, using its retained published release:
+Spark 4.0 / Python 3.12:
 
 ```powershell
 python -m pip install "synapseml==1.2.1" "pyspark>=4.0.1,<4.1"
