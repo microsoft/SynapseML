@@ -7,7 +7,12 @@ description: Developer Setup
 
 # SynapseML Development Setup
 
-1. [Install JDK 17](https://adoptium.net/temurin/releases/?version=17)
+1. Install the JDK for the branch you're building:
+    - `master` (Spark 3.5): [JDK 11](https://adoptium.net/temurin/releases/?version=11).
+    - Spark 4.x branches: [JDK 17](https://adoptium.net/temurin/releases/?version=17).
+      Use JDK 17 to build `spark4.3` even though Fabric Runtime 2.1 runs on JDK 25.
+    - Set `JAVA_HOME` and put its `bin` directory first on `PATH`. Check `java -version`
+      before running sbt. Use the same JDK for the project and sbt in IntelliJ.
 1. [Install SBT](https://www.scala-sbt.org/1.x/docs/Setup.html)
 1. Fork the repository on GitHub
     - See how to here: [Fork a repo - GitHub Docs](https://docs.github.com/en/get-started/quickstart/fork-a-repo)
@@ -31,9 +36,8 @@ description: Developer Setup
     - Create the `synapseml` conda environment by running `conda env create -f environment.yml` from the repository root.
     - Activate it with `conda activate synapseml`.
     :::note
-    If you're using a Windows machine, remove
-    `horovod` requirement in the environment.yml file, because horovod installation only
-    supports Linux or macOS. Horovod is used only for namespace `synapse.ml.dl`.
+    The `spark4.3` environment uses Python 3.15 and omits Horovod because
+    there is no compatible wheel for this Python version.
     :::
 1. Update the ScalaTest Configuration Template
     - In IntelliJ, select the sandwich menu in the top left.
@@ -77,8 +81,8 @@ CI runs a named `Fabric cleanup preflight` task after authentication and build
 setup, then runs E2E only if that task succeeds. Cleanup results and phase
 metadata are retained even if E2E is skipped or fails.
 
-The Spark 4.1 build uses its own workspace,
-`{prefix} {username} spark4.0-scala2.13`. If it doesn't exist, the first run
+The Spark 4.3 build uses its own workspace,
+`{prefix} {username} spark4.3-scala2.13`. If it doesn't exist, the first run
 that isn't a cleanup preview creates it on the test account's first active
 Fabric capacity. An existing workspace is never deleted or moved to another
 capacity. If it has no capacity, the run fails and says so.
@@ -187,7 +191,7 @@ JVM artifacts, and launch Python:
 
 ```bash
 conda activate synapseml
-sbt installPipPackage
+sbt installPipPackage publishM2
 python
 ```
 
@@ -214,11 +218,11 @@ The output should contain one `text` column with the value `hello`. This checks
 that a SynapseML transformer can run through its Python wrapper and JVM class,
 not just that the Python package can be imported.
 
-The helper starts local Spark and configures it with the versioned SynapseML
-package coordinate and the repository needed to resolve it. Run it as the same
-user that built the package so Spark can find the artifacts produced by
-`publishLocal` in the local Ivy repository. The first launch needs network
-access to download dependencies that are not already cached.
+For a local snapshot, `init_spark()` looks for the aggregate POM and module
+JARs in the local Maven repository (`~/.m2/repository`). Run `installPipPackage`
+and `publishM2` in the same sbt session so the wheel and JVM artifacts have
+the same version. Start Python as the same user. The first launch needs
+network access to download dependencies that are not already cached.
 Do not copy the built JARs into `pyspark/jars`: that bypasses dependency
 resolution and can leave required libraries, such as `spray-json`, off the JVM
 classpath.

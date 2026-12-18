@@ -6,7 +6,7 @@ package com.microsoft.azure.synapse.ml.stages
 import com.microsoft.azure.synapse.ml.codegen.Wrappable
 import com.microsoft.azure.synapse.ml.core.contracts.{HasInputCol, HasOutputCol}
 import com.microsoft.azure.synapse.ml.logging.{FeatureNames, SynapseMLLogging}
-import org.apache.spark.ml.param.{BooleanParam, Param, ParamMap}
+import org.apache.spark.ml.param.{BooleanParam, Param, ParamMap, ParamValidators}
 import org.apache.spark.ml.util.Identifiable
 import org.apache.spark.ml.{ComplexParamsReadable, ComplexParamsWritable, Transformer}
 import org.apache.spark.sql.functions.udf
@@ -25,19 +25,14 @@ class UnicodeNormalize(val uid: String) extends Transformer
 
   def this() = this(Identifiable.randomUID("UnicodeNormalize"))
 
-  val form = new Param[String](this, "form", "Unicode normalization form: NFC, NFD, NFKC, NFKD")
+  val form = new Param[String](this, "form", "Unicode normalization form: NFC, NFD, NFKC, NFKD",
+    ParamValidators.inArray(Normalizer.Form.values().map(_.name)))
 
   /** @group getParam */
   def getForm: String = get(form).getOrElse("NFKD")
 
   /** @group setParam */
-  def setForm(value: String): this.type = {
-    // Validate the incoming value, not the value already set. Validating getForm let an invalid
-    // form be stored and only surface later, inside the UDF on the executors.
-    Normalizer.Form.valueOf(value)
-
-    set("form", value)
-  }
+  def setForm(value: String): this.type = set(form, value)
 
   val lower = new BooleanParam(this, "lower", "Lowercase text")
 

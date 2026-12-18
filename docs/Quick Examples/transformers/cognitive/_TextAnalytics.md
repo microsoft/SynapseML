@@ -44,7 +44,7 @@ import com.microsoft.azure.synapse.ml.services.text.EntityDetector
 import spark.implicits._
 import org.apache.spark.sql.functions.{col, flatten}
 
-val textKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val textKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   ("1", "Microsoft released Windows 10"),
   ("2", "In 1975, Bill Gates III and Paul Allen founded the company.")
@@ -109,7 +109,7 @@ keyPhrase.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.text.KeyPhraseExtractor
 import spark.implicits._
 
-val textKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val textKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   ("en", "Hello world. This is some input text that I love."),
   ("fr", "Bonjour tout le monde"),
@@ -181,7 +181,7 @@ language.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.text.LanguageDetector
 import spark.implicits._
 
-val textKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val textKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   "Hello World",
   "Bonjour tout le monde",
@@ -248,7 +248,7 @@ ner.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.text.NER
 import spark.implicits._
 
-val textKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val textKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   ("1", "en", "I had a wonderful trip to Seattle last week."),
   ("2", "en", "I visited Space Needle 2 times.")
@@ -315,7 +315,7 @@ pii.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.text.PII
 import spark.implicits._
 
-val textKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val textKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   ("1", "en", "My SSN is 859-98-0987"),
   ("2", "en",
@@ -385,7 +385,7 @@ sentiment.transform(df).show()
 import com.microsoft.azure.synapse.ml.services.text.TextSentiment
 import spark.implicits._
 
-val textKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val textKey = sys.env("COGNITIVE_API_KEY")
 val df = Seq(
   ("en", "Hello world. This is some input text that I love."),
   ("fr", "Bonjour tout le monde"),

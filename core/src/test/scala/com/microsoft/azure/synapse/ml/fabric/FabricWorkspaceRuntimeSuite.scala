@@ -50,11 +50,21 @@ class FabricWorkspaceRuntimeSuite extends AnyFunSuite {
     assert(workspace.patches === Seq(uri -> """{"environment":{"name":"","runtimeVersion":"2.0"}}""".parseJson))
   }
 
-  test("Spark 4.3 builds run on Fabric Runtime 2.1") {
-    assert(FabricWorkspaceRuntime.expectedRuntime("4.3.0") === "2.1")
-    val workspace = new FakeWorkspace(settings(""""environment":{"name":"","runtimeVersion":"2.0"},"""))
-    assert(workspace.align("4.3.0") === Some("2.0"))
-    assert(workspace.patches === Seq(uri -> """{"environment":{"name":"","runtimeVersion":"2.1"}}""".parseJson))
+  Seq("2.0", "2.2").foreach { previous =>
+    test(s"Spark 4.3 updates workspace runtime $previous to 2.1 and reads it back") {
+      val workspace = new FakeWorkspace(settings(s""""environment":{"name":"","runtimeVersion":"$previous"},"""))
+      assert(workspace.align("4.3.0") === Some(previous))
+      assert(workspace.patches === Seq(uri -> """{"environment":{"name":"","runtimeVersion":"2.1"}}""".parseJson))
+      assert(workspace.gets === Seq(uri, uri))
+      assert(FabricWorkspaceRuntime.runtimeOf(workspaceId, workspace.current) === Some("2.1"))
+    }
+  }
+
+  test("Spark 4.3 keeps a workspace on Runtime 2.1") {
+    val workspace = new FakeWorkspace(settings(""""environment":{"name":"CI","runtimeVersion":"2.1"},"""))
+    assert(workspace.align("4.3.0").isEmpty)
+    assert(workspace.gets === Seq(uri))
+    assert(workspace.patches.isEmpty)
   }
 
   test("Spark versions without a runtime mapping fail before any request") {

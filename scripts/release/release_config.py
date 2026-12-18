@@ -26,24 +26,41 @@ def invalid_constant(_value):
 
 
 MAX_JSON_DEPTH = 1000
-_JSON_STRUCT_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[\[\]{}]')
+_JSON_OUTSIDE_STR = re.compile(r'["\[\]{}]')
+_JSON_INSIDE_STR = re.compile(r'["\\]')
 
 
 def _check_json_depth(text):
     depth = 0
-    for match in _JSON_STRUCT_TOKEN.finditer(text):
+    pos = 0
+    while True:
+        match = _JSON_OUTSIDE_STR.search(text, pos)
+        if match is None:
+            return
         token = match.group(0)
-        if token in ("[", "{"):
+        pos = match.end()
+        if token == '"':
+            while True:
+                str_match = _JSON_INSIDE_STR.search(text, pos)
+                if str_match is None:
+                    return
+                if str_match.group(0) == "\\":
+                    pos = str_match.end() + 1
+                else:
+                    pos = str_match.end()
+                    break
+        elif token in ("[", "{"):
             depth += 1
             if depth > MAX_JSON_DEPTH:
                 raise ValueError("JSON nesting exceeds the supported depth")
-        elif token in ("]", "}"):
+        else:
             depth = max(0, depth - 1)
 
 
 def strict_json(value):
     if isinstance(value, (bytes, bytearray)):
-        text = value.decode("utf-8", errors="surrogateescape")
+        text = value.decode(json.detect_encoding(value), "surrogatepass")
+        value = text
     elif isinstance(value, str):
         text = value
     else:
