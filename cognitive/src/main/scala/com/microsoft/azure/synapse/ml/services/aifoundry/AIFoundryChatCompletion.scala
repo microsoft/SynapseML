@@ -47,7 +47,7 @@ trait HasAIFoundryTextParamsExtended extends HasOpenAITextParamsExtended {
 
 object AIFoundryChatCompletion extends ComplexParamsReadable[AIFoundryChatCompletion]
 
-class AIFoundryChatCompletion(override val uid: String) extends OpenAIChatCompletion
+class AIFoundryChatCompletion(override val uid: String) extends OpenAIChatCompletion(uid)
   with HasAIFoundryTextParamsExtended with SynapseMLLogging {
   logClass(FeatureNames.AiServices.OpenAI)
 

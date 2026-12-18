@@ -5,8 +5,6 @@ status: stable
 ---
 ## Regression -  Flight Delays with DataCleaning
 
-This example notebook is similar to
-[Regression - Flight Delays](https://github.com/microsoft/SynapseML/blob/master/notebooks/Regression%20-%20Flight%20Delays.ipynb).
 In this example, we will demonstrate the use of `DataConversion()` in two
 ways.  First, to convert the data type of several columns after the dataset
 has been read in to the Spark DataFrame instead of specifying the data types
@@ -15,11 +13,11 @@ instead of iterating over the columns and applying the `StringIndexer`.
 
 This sample demonstrates how to use the following APIs:
 - [`TrainRegressor`
-  ](https://mmlspark.blob.core.windows.net/docs/1.0.15/pyspark/synapse.ml.train.html?#module-synapse.ml.train.TrainRegressor)
+  ](https://mmlspark.blob.core.windows.net/docs/1.2.1/pyspark/synapse.ml.train.html?#module-synapse.ml.train.TrainRegressor)
 - [`ComputePerInstanceStatistics`
-  ](https://mmlspark.blob.core.windows.net/docs/1.0.15/pyspark/synapse.ml.train.html?#module-synapse.ml.train.ComputePerInstanceStatistics)
+  ](https://mmlspark.blob.core.windows.net/docs/1.2.1/pyspark/synapse.ml.train.html?#module-synapse.ml.train.ComputePerInstanceStatistics)
 - [`DataConversion`
-  ](https://mmlspark.blob.core.windows.net/docs/1.0.15/pyspark/synapse.ml.featurize.html?#module-synapse.ml.featurize.DataConversion)
+  ](https://mmlspark.blob.core.windows.net/docs/1.2.1/pyspark/synapse.ml.featurize.html?#module-synapse.ml.featurize.DataConversion)
 
 Next, import the CSV dataset: retrieve the file if needed, save it locally,
 read the data into a pandas dataframe via `read_csv()`, then convert it to

@@ -27,7 +27,7 @@ Furthermore it includes many advances in the area of reinforcement learning (for
     Interactions can be specified by using the -q parameter and passing the first character of the namespaces that should be _interacted_.
     The VW namespace concept is mapped to Spark using columns. The column name is used as a namespace name, thus one sparse or dense Spark ML vector corresponds to the features of a single namespace.
     To allow passing of multiple namespaces, the VW estimator (classifier or regressor) exposes a property called _additionalFeatures_. Users can pass an array of column names.
--  **Simple deployment**: all native dependencies are packaged into a single jar (including boost and zlib).
+-  **Linux x64 deployment**: the VW jar includes the native library.
 -  **VowpalWabbit command line arguments**: users can pass VW command line arguments to control the learning process.
 -  **VowpalWabbit binary models** To start the training, users can supply an initial VowpalWabbit model, which can be produced outside of
     VW on Spark, by invoking _setInitialModel_ and passing the model as a byte array. Similarly, users can access the binary model by invoking
@@ -38,8 +38,9 @@ Furthermore it includes many advances in the area of reinforcement learning (for
 
 ### Limitations of VowpalWabbit on Spark
 
--  **Linux and CentOS only** The native binaries included with the published jar are built for Linux and CentOS only.
-    We're working on creating a more portable version by statically linking Boost and lib C++.
+-  **Linux ARM64**: The VW jar includes only the Linux x64 library. On ARM64, install the matching
+    `libvw_jni.so` on the driver and all executors before Spark starts. See
+    `tools/native/vw/README.md` in the SynapseML repository for build and installation instructions.
 -  **Limited Parsing** Features implemented in the native VW parser (ngrams, skips, ...) are not yet implemented in
     VowpalWabbitFeaturizer.
 

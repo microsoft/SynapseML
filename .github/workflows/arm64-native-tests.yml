@@ -1,0 +1,116 @@
+name: ARM64 Native Tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [ "master", "spark4.0", "spark4.1", "spark4.3" ]
+    paths:
+      - "core/src/main/scala/com/microsoft/azure/synapse/ml/core/env/**"
+      - "core/src/test/scala/com/microsoft/azure/synapse/ml/core/env/**"
+      - "deep-learning/**"
+      - "lightgbm/**"
+      - "opencv/**"
+      - "vw/**"
+      - "tools/native/**"
+      - "build.sbt"
+      - "**/build.sbt"
+      - "project/**"
+      - ".github/workflows/arm64-native-tests.yml"
+
+permissions:
+  contents: read
+
+env:
+  JAVA_TOOL_OPTIONS: "--add-opens=java.prefs/java.util.prefs=ALL-UNNAMED"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm64-native-tests:
+    name: Build & Test Linux ARM64 Natives
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Spark 4.0 requires Java 17; do not take master's JDK 11 when syncing.
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: sbt
+
+      - name: Install sbt
+        run: |
+          set -euo pipefail
+          SBT_VERSION="$(sed -n 's/^sbt.version *= *//p' project/build.properties | tr -d ' ')"
+          mkdir -p "$HOME/.local/bin"
+          curl --fail --show-error --location --retry 3 --retry-all-errors \
+            --output "$HOME/.local/bin/sbt-launch.jar" \
+            "https://repo1.maven.org/maven2/org/scala-sbt/sbt-launch/${SBT_VERSION}/sbt-launch-${SBT_VERSION}.jar"
+          (
+            cd "$HOME/.local/bin"
+            sha256sum --check --strict "$GITHUB_WORKSPACE/project/sbt-launch.sha256"
+          )
+          cat > "$HOME/.local/bin/sbt" <<EOF
+          #!/usr/bin/env bash
+          exec java -Xmx4G -Xss2M -Duser.timezone=GMT -Dsbt.version="${SBT_VERSION}" -jar "$HOME/.local/bin/sbt-launch.jar" "\$@"
+          EOF
+          chmod +x "$HOME/.local/bin/sbt"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          sbt sbtVersion
+
+      - name: Build and test Vowpal Wabbit on Linux ARM64
+        env:
+          SYNAPSEML_VW_ARM64_NATIVES_DIR: ${{ runner.temp }}/vw-linux-aarch64
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          bash tools/native/vw/build-linux.sh aarch64 "$SYNAPSEML_VW_ARM64_NATIVES_DIR"
+          (cd "$SYNAPSEML_VW_ARM64_NATIVES_DIR" && sha256sum -c SHA256SUMS)
+          export LD_LIBRARY_PATH="$SYNAPSEML_VW_ARM64_NATIVES_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          sbt "vw/testOnly *VowpalWabbitArmNativeSuite"
+
+      - name: Build LightGBM Linux ARM64 natives
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          OUT_DIR="$RUNNER_TEMP/lightgbm-linux-aarch64"
+          bash tools/native/lightgbm/build-linux.sh aarch64 "$OUT_DIR"
+          for required in lib_lightgbm.so lib_lightgbm_swig.so SHA256SUMS BUILD_INFO; do
+            test -s "$OUT_DIR/$required"
+          done
+          (cd "$OUT_DIR" && sha256sum -c SHA256SUMS)
+
+      - name: Test ARM64 natives and verify the packaged LightGBM jar
+        env:
+          SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: ${{ runner.temp }}/lightgbm-linux-aarch64
+          SYNAPSEML_REQUIRE_LIGHTGBM_ARM64_NATIVES: "true"
+        run: |
+          set -euo pipefail
+          sbt \
+            "lightgbm/package" \
+            "core/testOnly *NativeLoaderSuite" \
+            "deepLearning/testOnly *ONNXArmNativeSuite" \
+            "opencv/testOnly *OpenCVArmNativeSuite" \
+            "lightgbm/testOnly *LightGBMArmNativeSuite"
+          jars=(lightgbm/target/scala-*/synapseml-lightgbm_*.jar)
+          test "${#jars[@]}" -eq 1
+          resources=com/microsoft/ml/lightgbm/linux/aarch64
+          mkdir "$RUNNER_TEMP/packaged"
+          (cd "$RUNNER_TEMP/packaged" && jar xf "$GITHUB_WORKSPACE/${jars[0]}" "$resources/")
+          cd "$RUNNER_TEMP/packaged/$resources"
+          sha256sum -c "$SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR/SHA256SUMS"
+
+      - name: Reject invalid bundles and check incremental packaging without natives
+        env:
+          SYNAPSEML_LIGHTGBM_ARM64_NATIVES_DIR: ${{ runner.temp }}/lightgbm-linux-aarch64
+        run: bash tools/native/lightgbm/test-packaging.sh lightgbm/target/scala-*/synapseml-lightgbm_*.jar

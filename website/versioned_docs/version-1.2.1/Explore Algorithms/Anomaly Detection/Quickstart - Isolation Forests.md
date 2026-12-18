@@ -359,7 +359,7 @@ def visualize(rdf):
         rdf[timestampColumn],
         rdf["sensor_1"],
         color="tab:orange",
-        line,
+        linestyle="solid",
         linewidth=2,
         label="sensor_1",
     )
@@ -382,7 +382,7 @@ def visualize(rdf):
         rdf[timestampColumn],
         rdf["sensor_2"],
         color="tab:green",
-        line,
+        linestyle="solid",
         linewidth=2,
         label="sensor_2",
     )
@@ -405,7 +405,7 @@ def visualize(rdf):
         rdf[timestampColumn],
         rdf["sensor_3"],
         color="tab:purple",
-        line,
+        linestyle="solid",
         linewidth=2,
         label="sensor_3",
     )
@@ -429,7 +429,7 @@ def visualize(rdf):
         rdf[timestampColumn],
         rdf["outlierScore"],
         color="black",
-        line,
+        linestyle="solid",
         linewidth=2,
         label="Outlier score",
     )

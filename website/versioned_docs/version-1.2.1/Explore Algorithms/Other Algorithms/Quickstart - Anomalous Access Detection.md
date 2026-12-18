@@ -27,8 +27,8 @@ Note: the data does NOT contain information about departments, this information 
 
 # Create an Azure Databricks cluster and install the following libs
 
-1. In Cluster Libraries install from library source Maven:
-Coordinates: com.microsoft.azure:synapseml_2.12:1.1.0
+1. In Cluster Libraries, install the Maven package for your runtime. These coordinates are for Spark 3.5 with Scala 2.12. For Spark 4 with Scala 2.13, use the [installation guide](../../Get%20Started/Install%20SynapseML.md).
+Coordinates: com.microsoft.azure:synapseml_2.12:1.2.1
 Repository: https://mmlspark.blob.core.windows.net/maven
 
 2. In Cluster Libraries install from PyPI the library called plotly
