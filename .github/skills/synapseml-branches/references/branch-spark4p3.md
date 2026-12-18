@@ -75,10 +75,9 @@ Treat non-version-specific fixes as candidates for master, Spark 4.0, and Spark 
 
 ## Fabric and validation
 
-- `FabricWorkspaceRuntime.scala` requests workspace alias `2.2` for Spark
-  `4.3` tests. The product name is Fabric Runtime `2.1`, but the test
-  environment still maps alias `2.1` to Spark `4.2`. `FabricTestConstants.scala`
-  isolates these tests in the `spark4.3-scala2.13` workspace.
+- `FabricWorkspaceRuntime.scala` selects Fabric Runtime `2.1` for the
+  `spark4.3-scala2.13` CI workspace. Do not copy the Daily CLI alias `2.2`
+  into the workspace settings.
 - Check the actual Spark version, Python version, architecture and jar sources
   in each Fabric job. During the runtime transition, different environments
   can map the same runtime identifier to different Spark versions.

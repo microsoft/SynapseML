@@ -11,8 +11,8 @@ SynapseML (previously known as MMLSpark), is an open-source library that simplif
 With SynapseML, you can build scalable and intelligent systems to solve challenges in domains such as anomaly detection, computer vision, deep learning, text analytics, and others. SynapseML can train and evaluate models on single-node, multi-node, and elastically resizable clusters of computers. This lets you scale your work without wasting resources. SynapseML is usable across Python, R, Scala, and Java. Furthermore, its API abstracts over a wide variety of databases, file systems, and cloud data stores to simplify experiments no matter where data is located.
 
 SynapseML publishes JVM artifacts for specific Spark and Scala combinations:
-Spark 3.5 uses Scala 2.12, while Spark 4.0 and 4.1 use Scala 2.13. Select the
-matching artifact in the
+Spark 3.5 uses Scala 2.12, while Spark 4.0, 4.1, and 4.3 use Scala 2.13.
+Select the matching artifact in the
 [installation guide](Get%20Started/Install%20SynapseML.md).
 
 [<span className="button button--lg button--outline button--block button--primary">Get Started</span>](Get%20Started/Install%20SynapseML.md)

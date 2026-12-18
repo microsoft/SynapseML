@@ -426,7 +426,7 @@ test("specialized install guides use concrete maintained coordinates", () => {
   }
 
   assert.doesNotMatch(overview, /requires Scala 2\.12/);
-  assert.match(overview, /Spark 4\.0 and 4\.1 use Scala 2\.13/);
+  assert.match(overview, /Spark 4\.0, 4\.1, and 4\.3 use Scala 2\.13/);
 
   for (const guide of [deepLearning, versionedDeepLearning]) {
     assert.match(guide, /Python wheel supplies wrappers/);
