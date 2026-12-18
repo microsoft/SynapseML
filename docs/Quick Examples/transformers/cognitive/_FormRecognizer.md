@@ -48,7 +48,7 @@ analyzeLayout = (AnalyzeLayout()
 import com.microsoft.azure.synapse.ml.services.form.AnalyzeLayout
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val imageDf = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/FormRecognizer/layout1.jpg"
 ).toDF("source")
@@ -114,7 +114,7 @@ analyzeReceipts.transform(imageDf).show()
 import com.microsoft.azure.synapse.ml.services.form.AnalyzeReceipts
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val imageDf = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/FormRecognizer/receipt1.png",
   "https://mmlspark.blob.core.windows.net/datasets/FormRecognizer/receipt1.png"
@@ -180,7 +180,7 @@ analyzeBusinessCards.transform(imageDf).show()
 import com.microsoft.azure.synapse.ml.services.form.AnalyzeBusinessCards
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val imageDf = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/FormRecognizer/business_card.jpg"
 ).toDF("source")
@@ -246,7 +246,7 @@ analyzeInvoices = (AnalyzeInvoices()
 import com.microsoft.azure.synapse.ml.services.form.AnalyzeInvoices
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val imageDf = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/FormRecognizer/invoice2.png"
 ).toDF("source")
@@ -312,7 +312,7 @@ analyzeIDDocuments = (AnalyzeIDDocuments()
 import com.microsoft.azure.synapse.ml.services.form.AnalyzeIDDocuments
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val imageDf = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/FormRecognizer/id1.jpg"
 ).toDF("source")
@@ -385,7 +385,7 @@ analyzeCustomModel = (AnalyzeCustomModel()
 import com.microsoft.azure.synapse.ml.services.form.AnalyzeCustomModel
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val modelId = "02bc2f58-2beb-4ae3-84fb-08f011b2f7b8" // put your own modelId here
 val imageDf = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/FormRecognizer/invoice2.png"
@@ -456,7 +456,7 @@ getCustomModel = (GetCustomModel()
 import com.microsoft.azure.synapse.ml.services.form.GetCustomModel
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val modelId = "02bc2f58-2beb-4ae3-84fb-08f011b2f7b8" // put your own modelId here
 val emptyDf = Seq("").toDF()
 
@@ -522,7 +522,7 @@ listCustomModels = (ListCustomModels()
 import com.microsoft.azure.synapse.ml.services.form.ListCustomModels
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val emptyDf = Seq("").toDF()
 
 val listCustomModels = (new ListCustomModels()
@@ -590,7 +590,7 @@ analyzeDocument = (AnalyzeDocument()
 import com.microsoft.azure.synapse.ml.services.form.AnalyzeDocument
 import spark.implicits._
 
-val cognitiveKey = sys.env.getOrElse("COGNITIVE_API_KEY", None)
+val cognitiveKey = sys.env("COGNITIVE_API_KEY")
 val imageDf = Seq(
   "https://mmlspark.blob.core.windows.net/datasets/FormRecognizer/layout1.jpg"
 ).toDF("source")

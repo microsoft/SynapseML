@@ -118,8 +118,7 @@ const features = [
     description: (
       <>
         <p>
-          Use SynapseML from any Spark compatible language including Python,
-          Scala, R, Java, .NET and C#.
+          Use SynapseML from Python, Scala, R, or Java.
         </p>
       </>
     ),
@@ -444,26 +443,13 @@ pyspark --repositories "${repository}" --packages "${spark35.coordinate}"`}
                   </ul>
                 </TabItem>
                 <TabItem value="Docker">
-                  The easiest way to evaluate SynapseML is via our pre-built
-                  Docker container. To do so, run the following command:
-                  <CodeSnippet
-                    snippet={`docker run -it -p 8888:8888 -e ACCEPT_EULA=yes mcr.microsoft.com/mmlspark/release`}
-                    lang="bash"
-                  ></CodeSnippet>
                   <p>
-                    Navigate to{" "}
-                    <a href="http://localhost:8888">http://localhost:8888</a> in
-                    your web browser to run the sample notebooks. See the{" "}
-                    <a href="https://github.com/microsoft/SynapseML/blob/master/docs/docker.md">
-                      documentation
-                    </a>{" "}
-                    for more on Docker use.
+                    Check out the branch for your Spark runtime, then{" "}
+                    <Link to={useBaseUrl("docs/next/Reference/Docker%20Setup")}>
+                      build and run the demo image locally
+                    </Link>{" "}
+                    to try the sample notebooks in Jupyter.
                   </p>
-                  To read the EULA for using the docker image, run
-                  <CodeSnippet
-                    snippet={`docker run -it -p 8888:8888 mcr.microsoft.com/mmlspark/release eula`}
-                    lang="bash"
-                  ></CodeSnippet>
                 </TabItem>
                 <TabItem value="Python">
                   <p>

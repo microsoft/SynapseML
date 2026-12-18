@@ -14,6 +14,7 @@ import requests
 from bs4 import BeautifulSoup
 from docgen.core import Channel, ParallelChannel
 from docgen.fabric_helpers import LearnDocPreprocessor, HTMLFormatter, sentence_to_snake
+from docgen.website_markdown import strip_html_styles
 from markdownify import ATX, MarkdownConverter
 from nbconvert import MarkdownExporter
 from nbformat import read
@@ -36,10 +37,17 @@ class WebsiteChannel(ParallelChannel):
         if str(input_file).endswith(".ipynb"):
             output_file = str(output_file).replace(".ipynb", ".md")
             parsed = read(input_file, as_version=4)
-            markdown, resources = MarkdownExporter().from_notebook_node(parsed)
+            for cell in parsed.cells:
+                if cell.cell_type == "markdown":
+                    cell.source = strip_html_styles(cell.source)
+                for output in cell.get("outputs", []):
+                    data = output.get("data", {})
+                    if "text/html" in data:
+                        data["text/html"] = strip_html_styles(
+                            data["text/html"], markdown=False
+                        )
 
-            markdown = re.sub(r"style=\"[\S ]*?\"", "", markdown)
-            markdown = re.sub(r"<style[\S \n.]*?</style>", "", markdown)
+            markdown, _ = MarkdownExporter().from_notebook_node(parsed)
             title = basename(input_file).replace(".ipynb", "")
             markdown = f"---\ntitle: {title}\nhide_title: true\nstatus: stable\n---\n{markdown}"
 

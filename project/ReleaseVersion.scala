@@ -10,7 +10,14 @@ object ReleaseVersion {
               directory: File = new File(".")): String = {
     environment.get("SYNAPSEML_RELEASE_TAG").filter(_.nonEmpty) match {
       case None =>
-        if (dynverVersion.endsWith("-SNAPSHOT")) dynverVersion else s"$dynverVersion-SNAPSHOT"
+        val base = dynverVersion.stripSuffix("-SNAPSHOT")
+        environment.get("SYNAPSEML_FABRIC_SNAPSHOT_ID") match {
+          case None => s"$base-SNAPSHOT"
+          case Some(id) =>
+            require(id.matches("[1-9][0-9]*-[1-9][0-9]*"),
+              "SYNAPSEML_FABRIC_SNAPSHOT_ID must be <buildId>-<jobAttempt> (positive integers without leading zeros)")
+            s"$base-fabric-$id-SNAPSHOT"
+        }
       case Some(ref) =>
         val tag = ref.stripPrefix("refs/tags/")
         val versionPattern = "v(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)" +

@@ -87,7 +87,7 @@ AzureSearchWriter.writeToAzureSearch(df,
 import com.microsoft.azure.synapse.ml.services.search.{AddDocuments, AzureSearchWriter}
 import spark.implicits._
 
-val azureSearchKey = sys.env.getOrElse("AZURE_SEARCH_KEY", None)
+val azureSearchKey = sys.env("AZURE_SEARCH_KEY")
 val testServiceName = "mmlspark-azure-search"
 
 val indexName = "test-website"
