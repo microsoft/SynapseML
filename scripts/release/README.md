@@ -13,10 +13,12 @@ artifacts, the primary PyPI wheel, and one source-bound DBC per runtime.
 For `1.2.0`, these are Maven `1.2.0`/`1.2.0-spark4.1`, `synapseml==1.2.0`,
 and `SynapseMLExamplesv1.2.0.dbc`/`SynapseMLExamplesv1.2.0-spark4.1.dbc`.
 [Spark 4.0 is opt-in](#explicitly-include-spark-40); default operations require
-none of its refs, CI or artifacts. Private integrations are separate.
+none of its refs, CI or artifacts. [Spark 4.3 needs a separate bump PR and
+follow-on release](#release-spark-43-separately). Private integrations are separate.
 
-The commands below use Bash from the repository root. Python CLIs also run
-on Windows; use native path separators and shell syntax there.
+The commands below use Bash from the repository root. Replace `1.2.0` with
+the approved version throughout. Python CLIs also run on Windows; use native
+path separators and shell syntax there.
 
 ## 1. Preview and prepare source
 
@@ -68,18 +70,58 @@ gh workflow run release-prepare.yml --repo github.com/microsoft/SynapseML \
 This creates a version/docs PR, not a dry run. Preparation refuses existing
 primary, Spark or Python tags and an existing preparation branch; failed remote
 reads are not proof of absence. Use [recovery](#recovery-and-limits), not deletion.
-Review current-head validation and complete versioned docs before merging.
-`skip_docs` only defers generation; it does not waive docs. Do not bump the
-published-artifact lock during preparation.
 
-Before any tag-creating merge, complete the consumer-wheel gate above and the
-[candidate notebook check](#notebook-archive-publication). The normal workflow
-requires primary source on `master`, creates derivative tags and opens port PRs.
-Review and merge those PRs in order, preserving each target's Spark, Scala,
-Python, JDK and staging/pipeline settings. Never rebase or force-push shared ports.
-A maintainer merging an exact same-repository port release PR authorizes tagging
-its recorded merge SHA, including a reviewed conflict-resolution PR. Fork PRs
-do not authorize callbacks. Tags do not authorize package publication.
+### Before merging the preparation PR
+
+The merge starts tagging. Stop if any check is missing, including for a
+manually prepared PR:
+
+- Reconfirm the [approved App and both settings](#one-time-github-app-setup).
+  The merge job can create the primary tag even if the orchestrator cannot
+  open port PRs.
+- Check the same-repository head `release/prepare-vX.Y.Z`, base `master` and
+  exact title `chore: Bump version to vX.Y.Z`. Match the Docusaurus version,
+  `website/versions.json`, versioned docs and sidebar to `X.Y.Z`. `skip_docs`
+  only defers generation. Leave the [publication lock](#4-evidence-and-release-notes)
+  unchanged even if the strict site build fails after merge.
+- Confirm current-head Azure validation (request `/azp run` if needed),
+  Compile & Style Check and Website Deploy preview actually passed. Run the
+  [candidate notebook check](#notebook-archive-publication).
+- Obtain release-owner sign-off on the [same primary wheel](#qualify-the-primary-wheel-on-each-runtime)
+  with each intended runtime's own JARs, including opt-in ports. Record the
+  wheel hash, commits and results before authorizing a tag-creating merge.
+  Requalify changed candidates. A green port build is not a substitute.
+
+### Wait for the primary tag and orchestrator before merging ports
+
+1. Wait for **Tag merged release PR** in `release-prepare.yml` to succeed.
+   Set `PREP_PR` to the merged PR number. In a checkout with canonical `origin`,
+   verify that the remote primary tag resolves to the **recorded merge commit**,
+   not the PR head or a later `master` tip:
+
+   ```bash
+   MASTER_SHA=$(gh pr view "$PREP_PR" -R microsoft/SynapseML --json mergeCommit --jq '.mergeCommit.oid')
+   python scripts/release/release_guard.py verify-tag --repo . --tag v1.2.0 --commit "$MASTER_SHA"
+   gh run list -R microsoft/SynapseML --workflow release-tag.yml --event workflow_dispatch \
+     --commit "$MASTER_SHA" --json databaseId,headBranch,headSha,status,conclusion
+   ```
+
+2. Dispatch is not completion. Require a successful **Release Tag Orchestrator**
+   run for `v1.2.0` at that SHA. Check `gh run view <run-id> -R microsoft/SynapseML`
+   for a successful **Create release tags & rebase PR** job, not a skipped one.
+   Verify `v1.2.0-spark3.5` and `v1.2.0-python3.11` with the same `verify-tag`
+   check. If selecting [Spark 4.0](#explicitly-include-spark-40), also wait for
+   the explicit opt-in run to succeed. Do not merge a port just because its PR exists.
+3. Review each same-repository `release/vX.Y.Z-<target>` PR against its matching
+   port, including conflict resolutions. Preserve runtime and pipeline settings.
+   Never rebase or force-push shared ports. Confirm current-head CI and repeat
+   the notebook and wheel checks before merge. For stacked PRs, merge Spark 4.0
+   first and recheck Spark 4.1. A maintainer merge authorizes tagging that
+   exact result. Fork PRs do not authorize callbacks.
+4. After each merge, check `release-tag-spark.yml` and verify the Spark and Python
+   tags against that PR's recorded merge SHA (4.0 → 3.12, 4.1 → 3.13). For an
+   already-merged port with missing tags, use [guarded recovery](#recover-port-tags).
+   Tags do not authorize package publication.
 
 ## 2. Bind the final source
 
@@ -196,10 +238,13 @@ and transport failures stop it without generating notes.
 After verified publication and primary versioned-doc integration on master,
 land a reviewed `website/test/published-spark-ports.lock` follow-up with verified
 port versions. Keep unselected Spark 4.0 at its retained published version.
-Do not open it against older master metadata. Until it lands, strict master
-Website Deploy fails and the existing public site remains. Confirm actual
-deployment before reporting the website updated. Candidate preview uses
-`SYNAPSEML_DOCS_PREVIEW=true npm test`; unset means strict production checks.
+Do not open it against older master metadata. Until it lands, a strict master
+Website Deploy failure at `published Spark port versions are explicitly locked`
+is expected: the existing public site remains live. Investigate other failures.
+Never advance the lock on tags or CI alone or enable preview for production.
+Run `npm test` in `website` without `SYNAPSEML_DOCS_PREVIEW` after updating the
+lock and confirm Pages deployed before reporting the site updated. Candidate
+preview uses `SYNAPSEML_DOCS_PREVIEW=true npm test` and cannot deploy.
 
 ## Qualify the primary wheel on each runtime
 
@@ -270,11 +315,21 @@ and validation dispatches use `GITHUB_TOKEN`. This does not bypass protection or
 organization restrictions on `GITHUB_TOKEN` PR creation.
 
 Configure Actions variable `RELEASE_APP_CLIENT_ID` and secret
-`RELEASE_APP_PRIVATE_KEY` through approved secret management. Check presence,
-never print values. Unreadable settings mean unknown, not absent or configured.
-Missing settings block App preparation, not offline rehearsal. The pinned
-`actions/create-github-app-token` action creates a repository-scoped short-lived
-token and revokes it when the job ends; no personal-token fallback is allowed.
+`RELEASE_APP_PRIVATE_KEY` through approved secret management. Before preparation
+and again before merge, check for the two names only:
+
+```bash
+gh variable list -R microsoft/SynapseML --json name --jq '.[] | select(.name=="RELEASE_APP_CLIENT_ID").name'
+gh secret list -R microsoft/SynapseML --json name --jq '.[] | select(.name=="RELEASE_APP_PRIVATE_KEY").name'
+```
+
+Never print values. Presence alone does not prove the App is installed or
+the settings work. Confirm repository access and permissions with the owner.
+If you used the preparation workflow, check that **Create release PR token** succeeded.
+Missing, blank or unreadable settings block the normal flow, not offline
+rehearsal. The pinned `actions/create-github-app-token` action creates a
+repository-scoped short-lived token and revokes it when the job ends.
+Do not substitute a personal token.
 An installed App grants no publisher, Databricks or storage access, and merging
 automation configures none of these external prerequisites.
 
@@ -294,9 +349,9 @@ python scripts/release/release_guard.py full-release --version 1.2.0 --repo .
 ```
 
 It reads remote refs and committed notebooks. Preparation and `push-tags`
-also enforce admissibility before tags. Notebook-only PRs run credential-free
-Release Notebook Validation; Markdown-only PRs do not. These checks and native
-Databricks round-trips do not execute notebook code.
+also enforce admissibility before tags. Changes to `docs/**/*.ipynb` or
+`scripts/release/**` trigger credential-free Release Notebook Validation.
+These checks and native Databricks round-trips do not execute notebook code.
 
 For schema 4, `Publish` builds each selected source's archive, strips saved
 outputs/metadata, validates paths and preserves cell content through native
@@ -374,8 +429,9 @@ the version bump or change old snapshots. Review and commit the new source/docs
 before candidate approval. Default bumps retain Spark 4.0's last published pins;
 its lock advances only after artifact verification.
 
-Normal preparation selects the default pair. After preparing reviewed optional
-source and finishing any running default workflow, dispatch against the same tag:
+Normal preparation selects the default pair. Neither the docs nor an absent
+veto selects Spark 4.0. After verifying the primary tag and successful default
+orchestration, dispatch against that same tag with authorization:
 
 ```bash
 gh workflow run release-tag.yml --repo github.com/microsoft/SynapseML \
@@ -386,8 +442,10 @@ Spark 4.0 is processed first. New PRs form `master -> spark4.0 -> spark4.1`
 only if neither port PR exists. Existing Spark 4.1 PRs/results are preserved,
 not restacked. Every dispatch intended to check/repair Spark 4.0 tags needs
 `include_spark40=true`; a default rerun does not recover them.
-Generate the plan with `--targets master,spark4.0,spark4.1` and all three final
-commit bindings. Bootstrap uses that plan alone, not the workflow opt-in input.
+In step 2, use `--targets master,spark4.0,spark4.1` and
+`--oss-commit "master=$MASTER_SHA,spark4.0=$SPARK40_SHA,spark4.1=$SPARK41_SHA"`
+with the three verified tag commits. Bootstrap uses that plan alone, not the
+workflow opt-in input.
 Saved three-target identities stay unchanged. Serialized `base_branch` is
 historical lineage, not another required target or ref.
 
@@ -405,10 +463,44 @@ deployment blocked rather than weakening the lock.
 
 `spark4.3` (Spark 4.3, Python 3.15, Scala 2.13) is not a default or workflow
 target: `release-tag.yml`, bootstrap and release notes still manage only
-`master`, `spark4.0` and `spark4.1`. Release it after the primary release as its
-own public OSS Maven plan, ledger and approval; never add it to an approved plan.
-Create local `v1.2.0-spark4.3` and `v1.2.0-python3.15` tags on the reviewed
-`spark4.3` commit, push them with `release_guard.py push-tags`, then:
+`master`, `spark4.0` and `spark4.1`. A sync is not a version bump. **For every
+release**, start a fresh branch off the synced `spark4.3` and use its bump tool:
+
+```bash
+python scripts/bump-version.py --to 1.2.0 --skip-docs --dry-run
+```
+
+Review the preview, then repeat without `--dry-run`. `--skip-docs` defers
+the snapshot. It does not produce a complete PR. **Before opening the PR**:
+
+1. Integrate the matching `website/versioned_docs/version-1.2.0/` and
+   `website/versioned_sidebars/version-1.2.0-sidebars.json` from the exact
+   reviewed primary release commit. Put `1.2.0` first in `website/versions.json`
+   and check it matches `website/docusaurus.config.js` and
+   `website/src/installArtifacts.js`. Leave all historical snapshots, their
+   sidebars and `website/test/published-spark-ports.lock` unchanged.
+2. Preserve the port's ARM64 guidance and Spark 4.3 source guides. Do not
+   replace the README or `docs/` wholesale with master's copies. Check the
+   `-spark4.3` Maven suffix, notebook tags and shared `synapseml==1.2.0` package.
+   The bump retains Spark 4.0 pins. If the primary release selected Spark 4.0,
+   [reconcile its examples and `spark40Version`](#explicitly-include-spark-40)
+   with the reviewed snapshot. Otherwise, retain the published pins.
+3. Run `(cd website && SYNAPSEML_DOCS_PREVIEW=true npm test && npm run build)`
+   in the configured docs environment. Check the new snapshot and sidebar
+   resolve before submitting a separate version-bump PR targeting `spark4.3`.
+
+Require current-head CI and notebook checks. Record the reviewed merged
+commit as `SPARK43_SHA`. The port callback does not tag it.
+
+[Qualify the same primary candidate wheel](#qualify-the-primary-wheel-on-each-runtime)
+on Spark 4.3 with that commit's JARs. After verified primary publication,
+verify the [receipt-bound PyPI wheel](#python-distribution-readiness) on
+that runtime. Retain owner sign-off before requesting tag approval.
+
+With explicit authorization, use the [guarded push and remote verification
+steps](#recover-port-tags) for `v1.2.0-spark4.3` and `v1.2.0-python3.15` at
+`SPARK43_SHA`, not the orchestrator. Generate a new public OSS Maven plan with
+its own ledger and approval. Never amend the primary plan:
 
 ```bash
 mkdir -p ../release-runs/v1.2.0/oss-spark4.3
@@ -418,7 +510,8 @@ python scripts/release/release_matrix.py \
   --output ../release-runs/v1.2.0/oss-spark4.3/plan.json
 ```
 
-Preflight and publish it as in [step 3](#3-preflight-and-publish). It publishes
+Use the `oss-spark4.3` plan and state paths for [step 3](#3-preflight-and-publish)
+and `verify_release.py --json` in [step 4](#4-evidence-and-release-notes). It publishes
 Maven `1.2.0-spark4.3` and `SynapseMLExamplesv1.2.0-spark4.3.dbc`, not PyPI,
 API docs or release notes. Private publisher plans reject `spark4.3` because it
 has no private publisher jobs.
@@ -556,16 +649,6 @@ prove absence of signatures, checksums or optional JARs. Partial/bad publication
 needs a new patch version and approval; a source revert cannot retract packages.
 Communicate the affected coordinates.
 
-For a port merge event without `merge_commit_sha`, fetch the canonical target,
-independently verify the reviewed merge commit and check it out detached.
-Do not substitute the current branch tip. Run
-`release_guard.py full-release --repo . --version <version>`, adding
-`--include-spark40 true` if selected. Create only missing local tags with
-`git tag <tag> <sha>`, confirming existing tags match, then run
-`release_guard.py push-tags --repo . --commit <sha>` with both
-`--tag v<version>-<target>` and `--tag v<version>-python<python-version>`.
-The guard rechecks notebooks and atomically pushes, refusing conflicts.
-
 Use `status --inspect-lock` for bounded metadata without remote reads/deletion.
 Confirm the owner is gone on the reported host; age or a missing local PID alone
 is insufficient. Coordinate exclusive recovery, inspect known/ambiguous
@@ -576,6 +659,34 @@ missing ledger with empty state; restore trusted backups and reconcile Azure.
 Exit `0` means that operation succeeded, not necessarily release completion;
 `1` means incomplete work; `2` means invalid approval/source/state/policy or
 transport data. Inspect the result rather than blindly retrying.
+
+### Recover port tags
+
+If Spark 4.0 or 4.1 merged before the primary tag existed, or the callback
+failed, first verify the exact primary tag and resolve any App failure. Check
+the merged content and the original same-repository `release/vX.Y.Z-<target>`
+PR. If its recorded merge SHA is still on the matching target, an authorized
+rerun of `release-tag.yml` on the **primary tag**, not `master`, can restore
+missing tags. Repeat the original selection (`-F include_spark40=true` for
+Spark 4.0). The workflow preserves open PRs. Verify the successful run and
+both remote tags. Do not open a duplicate PR or rerun preparation.
+
+If the merge event lacks `merge_commit_sha` or no matching PR is recorded,
+do not infer a release commit from ancestry or the current branch tip. Fetch
+the canonical target and tags, independently establish the reviewed commit and
+obtain explicit approval. Stop on uncertain provenance, a commit no longer on
+the target, or any conflicting tag. For authorized manual recovery:
+
+1. Check out the verified commit detached with canonical `origin`. For workflow
+   ports, run `python scripts/release/release_guard.py full-release --repo . --version <version>`,
+   adding `--include-spark40 true` if selected. This does not select Spark 4.3.
+2. Confirm existing tags match. Create only missing local tags with
+   `git tag <tag> <sha>`. Run `python scripts/release/release_guard.py push-tags --repo . --commit <sha>`
+   with one argument per missing remote tag: `--tag v<version>-<target>`
+   and `--tag v<version>-python<python-version>`. The guard
+   rechecks notebooks and atomically pushes, refusing conflicts.
+3. Run `python scripts/release/release_guard.py verify-tag --repo . --tag <tag> --commit <sha>` for
+   **both** remote tags. Never move an existing tag.
 
 ### Recover a warning-only Azure release build
 
