@@ -17,8 +17,8 @@ none of its refs, CI or artifacts. [Spark 4.3 needs a separate bump PR and
 follow-on release](#release-spark-43-separately). Private integrations are separate.
 
 The commands below use Bash from the repository root. Replace `1.2.0` with
-the approved version throughout. Python CLIs also run on Windows; use native
-path separators and shell syntax there.
+the approved version throughout. On Windows, use WSL for `bump-version.py`,
+which requires POSIX file operations.
 
 ## 1. Preview and prepare source
 
@@ -470,8 +470,23 @@ release**, start a fresh branch off the synced `spark4.3` and use its bump tool:
 python scripts/bump-version.py --to 1.2.0 --skip-docs --dry-run
 ```
 
-Review the preview, then repeat without `--dry-run`. `--skip-docs` defers
-the snapshot. It does not produce a complete PR. **Before opening the PR**:
+The tool reads the current version from `website/docusaurus.config.js`.
+If the sync already set the target version, the command stops before updating
+stale port references. Verify the previous Spark 4.3 version against the
+port's release history and remaining coordinates. If those references still
+need updating, set `PREVIOUS_PORT_VERSION` to that verified version and
+preview with an explicit source version instead:
+
+```bash
+python scripts/bump-version.py --from "$PREVIOUS_PORT_VERSION" --to 1.2.0 --skip-docs --dry-run
+```
+
+Review the preview, then repeat the selected command without `--dry-run`.
+Keep `--from` if you used it in the preview. Inspect `git diff` and exclude
+unrelated historical examples and CI changes from the PR. The tool can
+match old build versions in `pipeline.yaml` comments.
+
+`--skip-docs` defers notebook conversion and the snapshot. **Before opening the PR**:
 
 1. Integrate the matching `website/versioned_docs/version-1.2.0/` and
    `website/versioned_sidebars/version-1.2.0-sidebars.json` from the exact
@@ -485,9 +500,17 @@ the snapshot. It does not produce a complete PR. **Before opening the PR**:
    The bump retains Spark 4.0 pins. If the primary release selected Spark 4.0,
    [reconcile its examples and `spark40Version`](#explicitly-include-spark-40)
    with the reviewed snapshot. Otherwise, retain the published pins.
-3. Run `(cd website && SYNAPSEML_DOCS_PREVIEW=true npm test && npm run build)`
-   in the configured docs environment. Check the new snapshot and sidebar
-   resolve before submitting a separate version-bump PR targeting `spark4.3`.
+3. From the modified Spark 4.3 checkout, regenerate `website/docs/` before
+   preview. Without it, the notebook conversion tests skip. Use the port's
+   configured JDK and docs environment:
+
+   ```bash
+   sbt convertNotebooks &&
+     (cd website && SYNAPSEML_DOCS_PREVIEW=true npm test && npm run build)
+   ```
+
+   Confirm the conversion tests ran and the new snapshot and sidebar resolve.
+   Then submit a separate version-bump PR targeting `spark4.3`.
 
 Require current-head CI and notebook checks. Record the reviewed merged
 commit as `SPARK43_SHA`. The port callback does not tag it.
