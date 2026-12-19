@@ -38,21 +38,66 @@ test("the Docker tab points to local build instructions, not a registry image", 
   const tab = page.match(/<TabItem value="Docker">([\s\S]*?)<\/TabItem>/)?.[1];
   assert.ok(tab);
   assert.doesNotMatch(tab, /mcr\.microsoft\.com\/mmlspark\/release|docs\/docker\.md/);
-  const route = tab.match(/useBaseUrl\("docs\/next\/([^"]+)"\)/)?.[1];
-  assert.ok(route);
-  const guide = read("docs", `${decodeURIComponent(route)}.md`);
-  assert.match(guide, /docker build -f tools\/docker\/demo\/Dockerfile/);
-  assert.match(guide, /docker run .*--pull=never/);
+  const route = tab.match(/useBaseUrl\("docs\/([^"]+)"\)/)?.[1];
+  assert.equal(route, "Reference/Docker%20Setup");
+  const file = `${decodeURIComponent(route)}.md`;
+  for (const guide of [
+    read("docs", file),
+    read("website", "versioned_docs", `version-${currentVersion}`, file),
+    read("tools", "docker", "demo", "README.md"),
+  ]) {
+    assert.ok(guide.includes(`SynapseML ${currentVersion} `));
+    assert.doesNotMatch(guide, /mcr\.microsoft\.com\/mmlspark\/release/);
+    assert.match(guide, /docker build -f tools\/docker\/demo\/Dockerfile/);
+    assert.match(guide, /docker run .*--pull=never/);
+    const commands = guide.replace(/\\\r?\n\s*/g, " ");
+    for (const action of ["build", "run"]) {
+      assert.match(commands, new RegExp(`docker ${action} .*--platform linux/amd64`));
+    }
+    assert.match(guide, /ARM64[^.]*emulation/i);
+  }
 });
 
-test("Binder opens the notebook directory on each documented runtime tag", () => {
+test("the shared Developer Setup guide distinguishes local builds and Fabric E2E by runtime", () => {
+  const guide = read("website", "versioned_docs", `version-${currentVersion}`, "Reference", "Developer Setup.md");
+  const steps = guide.split("### Run a local build from PySpark")[1]?.split("\n### ")[0];
+  assert.ok(steps, "missing local PySpark build instructions");
+  assert.match(steps, /Spark 3\.5[^\n]*`sbt installPipPackage`/);
+  assert.match(steps, /Spark 4\.x[^\n]*`sbt installPipPackage publishM2`/);
+  assert.match(steps, /local Ivy repository/);
+  assert.match(steps, /~\/\.m2\/repository/);
+
+  const cleanup = guide.split("### Fabric test workspace cleanup")[1]?.split("\n### ")[0];
+  assert.ok(cleanup, "missing Fabric cleanup instructions");
+  assert.match(cleanup, /Spark 4\.0 disables Fabric E2E/);
+  assert.match(cleanup, /Fabric E2E on `master` or\s+`spark4\.1`/);
+  assert.doesNotMatch(cleanup, /disabled on this branch/i);
+});
+
+test("historical .NET guides do not advertise unpublished packages", () => {
+  for (const file of ["Dotnet Setup.md", "Quickstart - LightGBM in Dotnet.md"]) {
+    for (const root of ["docs", `website/versioned_docs/version-${currentVersion}`]) {
+      const guide = read(root, "Reference", file);
+      assert.ok(guide.includes(`SynapseML ${currentVersion} does not publish`), `${root}/${file}`);
+      assert.doesNotMatch(guide, /dotnet\s+add\s+package\s+SynapseML|synapsemlnuget/i);
+    }
+  }
+});
+
+test("Binder links each runtime tag with the required Python install and import check", () => {
   const readme = read("README.md");
-  for (const {releaseTag} of artifacts) {
+  const start = readme.indexOf("| Binder");
+  const end = readme.indexOf("<details", start);
+  assert.ok(start >= 0 && end > start, "missing Binder setup section");
+  const setup = readme.slice(start, end);
+  for (const {releaseTag, pythonPackage} of artifacts) {
     assert.ok(
-      readme.includes(`https://mybinder.org/v2/gh/microsoft/SynapseML/${releaseTag}?labpath=docs`),
+      setup.includes(`https://mybinder.org/v2/gh/microsoft/SynapseML/${releaseTag}?labpath=docs`),
       `missing Binder launcher for ${releaseTag}`,
     );
+    assert.ok(setup.includes(`%pip install ${pythonPackage}`));
   }
+  assert.match(setup, /from synapse\.ml\.lightgbm import LightGBMRegressor/);
 });
 
 const versionedRSetup = read(
@@ -286,6 +331,18 @@ for (const guide of installGuides) {
     const markdown = read(...guide.path);
     validateSpark40References(markdown, spark40Version);
     validatePythonInstallVariants(markdown, artifacts);
+    assert.doesNotMatch(markdown, /mcr\.microsoft\.com\/mmlspark\/release/);
+    if (relativePath === "README.md") {
+      assert.ok(markdown.includes("](docs/Reference/Docker%20Setup.md)"));
+    } else {
+      for (const [heading, page] of [["Docker", "Docker"], ["Building from source", "Developer"]]) {
+        const section = markdown.split(/^## /m).find(text => text.split(/\r?\n/, 1)[0] === heading);
+        const link = `../Reference/${page}%20Setup.md`;
+        assert.ok(section?.includes(`](${link})`), `missing ${heading} guide`);
+        const directory = path.dirname(path.join(repoRoot, ...guide.path));
+        assert.ok(fs.existsSync(path.resolve(directory, decodeURIComponent(link))), link);
+      }
+    }
 
     assert.match(markdown, /does \*\*not\*\* add the\s+JVM artifacts/);
     assert.match(markdown, /LightGBMClassifier does not exist in the JVM/);
