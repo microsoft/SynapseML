@@ -105,7 +105,7 @@ class ComputePerInstanceStatistics(override val uid: String) extends Transformer
     }, dataset.columns.length)
   }
 
-  override def copy(extra: ParamMap): Transformer = new ComputePerInstanceStatistics()
+  override def copy(extra: ParamMap): Transformer = defaultCopy(extra)
 
   // TODO: This should be based on the retrieved score value kind
   override def transformSchema(schema: StructType): StructType =
