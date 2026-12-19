@@ -12,7 +12,7 @@ from `docs/` and downloads Spark. It does **not** compile the checkout or
 require a published SynapseML container image.
 
 Choose the checkout for your Spark runtime. For example, use `master` for
-SynapseML 1.2.0 on Spark 3.5, or `spark4.3` for Spark 4.3. The Dockerfile
+SynapseML 1.2.1 on Spark 3.5, or `spark4.3` for Spark 4.3. The Dockerfile
 selects Spark and the notebook startup script selects the Scala binary version.
 Changing only the image tag won't switch runtimes.
 

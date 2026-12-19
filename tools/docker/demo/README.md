@@ -7,7 +7,7 @@ into `/docs`. It doesn't build SynapseML from source.
 Use the checkout for your target Spark version. Spark 4 ports use their own
 Spark distribution, Scala binary version and Maven suffix. For example, use
 `spark4.3` for Spark 4.3, Scala 2.13 and
-`com.microsoft.azure:synapseml_2.13:1.2.0-spark4.3`.
+`com.microsoft.azure:synapseml_2.13:1.2.1-spark4.3`.
 
 ## Build
 

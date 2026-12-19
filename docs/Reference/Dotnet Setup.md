@@ -8,7 +8,7 @@ description: How older SynapseML applications used .NET for Apache Spark.
 # Historical .NET setup
 
 :::caution
-SynapseML 1.2.0 does not publish .NET NuGet packages or a .NET API reference.
+SynapseML 1.2.1 does not publish .NET NuGet packages or a .NET API reference.
 This page describes an older integration, not a supported installation path.
 For new applications, follow [Install SynapseML](../Get%20Started/Install%20SynapseML.md)
 for Python or Scala.

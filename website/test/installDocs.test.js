@@ -38,23 +38,81 @@ test("the Docker tab points to local build instructions, not a registry image", 
   const tab = page.match(/<TabItem value="Docker">([\s\S]*?)<\/TabItem>/)?.[1];
   assert.ok(tab);
   assert.doesNotMatch(tab, /mcr\.microsoft\.com\/mmlspark\/release|docs\/docker\.md/);
-  const route = tab.match(/useBaseUrl\("docs\/next\/([^"]+)"\)/)?.[1];
-  assert.ok(route);
-  const guide = read("docs", `${decodeURIComponent(route)}.md`);
-  assert.match(guide, /docker build -f tools\/docker\/demo\/Dockerfile/);
-  assert.match(guide, /docker run .*--pull=never/);
+  const route = tab.match(/useBaseUrl\("docs\/([^"]+)"\)/)?.[1];
+  assert.equal(route, "Reference/Docker%20Setup");
+  const file = `${decodeURIComponent(route)}.md`;
+  const source = read("docs", file);
+  const snapshot = read("website", "versioned_docs", `version-${currentVersion}`, file);
+  const demo = read("tools", "docker", "demo", "README.md");
+  for (const guide of [source, snapshot, demo]) {
+    assert.doesNotMatch(guide, /mcr\.microsoft\.com\/mmlspark\/release/);
+    assert.match(guide, /docker build -f tools\/docker\/demo\/Dockerfile/);
+    assert.match(guide, /docker run .*--pull=never/);
+  }
+  for (const guide of [source, snapshot]) {
+    assert.ok(guide.includes(`SynapseML ${currentVersion} `));
+  }
+  for (const guide of [source, demo]) {
+    assert.doesNotMatch(guide, /--platform linux\/amd64/);
+  }
+  assert.ok(demo.includes(`com.microsoft.azure:synapseml_2.13:${currentVersion}-spark4.3`));
 });
 
-test("Binder opens the notebook directory on each documented runtime tag", () => {
+test("the shared PySpark build guide covers local Ivy and Maven artifacts", () => {
+  const guide = read("website", "versioned_docs", `version-${currentVersion}`, "Reference", "Developer Setup.md");
+  const steps = guide.split("### Run a local build from PySpark")[1]?.split("\n### ")[0];
+  assert.ok(steps, "missing local PySpark build instructions");
+  assert.match(steps, /Spark 3\.5[^\n]*`sbt installPipPackage`/);
+  assert.match(steps, /Spark 4\.x[^\n]*`sbt installPipPackage publishM2`/);
+  assert.match(steps, /local Ivy repository/);
+  assert.match(steps, /~\/\.m2\/repository/);
+});
+
+test("historical .NET guides do not advertise unpublished packages", () => {
+  for (const file of ["Dotnet Setup.md", "Quickstart - LightGBM in Dotnet.md"]) {
+    for (const root of ["docs", `website/versioned_docs/version-${currentVersion}`]) {
+      const guide = read(root, "Reference", file);
+      assert.ok(guide.includes(`SynapseML ${currentVersion} does not publish`), `${root}/${file}`);
+      assert.doesNotMatch(guide, /dotnet\s+add\s+package\s+SynapseML|synapsemlnuget/i);
+    }
+  }
+});
+
+test("Binder links each runtime tag with the required Python install and import check", () => {
   const readme = read("README.md");
-  const spark43 = readme.match(/\[`(v\d+\.\d+\.\d+-spark4\.3)`\]/);
-  assert.ok(spark43, "missing Spark 4.3 release tag in the installation table");
-  for (const {releaseTag} of [...artifacts, {releaseTag: spark43[1]}]) {
+  const start = readme.indexOf("| Binder");
+  const end = readme.indexOf("<details", start);
+  assert.ok(start >= 0 && end > start, "missing Binder setup section");
+  const setup = readme.slice(start, end);
+  const spark43 = {releaseTag: `v${currentVersion}-spark4.3`, pythonPackage: `synapseml==${currentVersion}`};
+  for (const {releaseTag, pythonPackage} of [...artifacts, spark43]) {
     assert.ok(
-      readme.includes(`https://mybinder.org/v2/gh/microsoft/SynapseML/${releaseTag}?labpath=docs`),
+      setup.includes(`https://mybinder.org/v2/gh/microsoft/SynapseML/${releaseTag}?labpath=docs`),
       `missing Binder launcher for ${releaseTag}`,
     );
+    assert.ok(setup.includes(`%pip install ${pythonPackage}`));
   }
+  assert.match(setup, /from synapse\.ml\.lightgbm import LightGBMRegressor/);
+});
+
+test("Spark 4.3 setup uses the matching branch tag, wheel and Scala 2.13 package", () => {
+  const version = `${currentVersion}-spark4.3`;
+  for (const guide of [read("README.md"), read("docs", "Get Started", "Install SynapseML.md")]) {
+    const row = guide.split(/\r?\n/).find(line => line.startsWith("| [`spark4.3`]"));
+    assert.ok(row?.includes(`[\`v${version}\`](https://github.com/microsoft/SynapseML/tree/v${version})`));
+    assert.ok(row.includes(`\`synapseml==${currentVersion}\``));
+    assert.ok(row.includes(`\`com.microsoft.azure:synapseml_2.13:${version}\``));
+    assert.ok(guide.includes(`"synapseml==${currentVersion}" "pyspark>=4.3,<4.4"`));
+  }
+  assert.ok(read("start").includes(`SYNAPSEML_VERSION="${version}"`));
+  assert.ok(read("tools", "docker", "demo", "init_notebook.py").includes(`os.getenv("SYNAPSEML_VERSION", "${version}")`));
+  for (const image of ["demo", "minimal"]) {
+    assert.ok(read("tools", "docker", image, "Dockerfile").includes(`ARG SYNAPSEML_VERSION=${version}`));
+  }
+  const deepLearning = ["docs", "Explore Algorithms", "Deep Learning"];
+  assert.ok(read(...deepLearning, "Getting Started.md").includes(`"synapseml==${currentVersion}" "pyspark>=4.3,<4.4"`));
+  assert.ok(read(...deepLearning, "ONNX.md").includes(`<version>${version}</version>`));
+  assert.ok(read("docs", "Reference", "R Setup.md").includes(`com.microsoft.azure:synapseml_2.13:${version}`));
 });
 
 const versionedRSetup = read(
@@ -288,6 +346,18 @@ for (const guide of installGuides) {
     const markdown = read(...guide.path);
     validateSpark40References(markdown, spark40Version);
     validatePythonInstallVariants(markdown, artifacts);
+    assert.doesNotMatch(markdown, /mcr\.microsoft\.com\/mmlspark\/release/);
+    if (relativePath === "README.md") {
+      assert.ok(markdown.includes("](docs/Reference/Docker%20Setup.md)"));
+    } else {
+      for (const [heading, page] of [["Docker", "Docker"], ["Building from source", "Developer"]]) {
+        const section = markdown.split(/^## /m).find(text => text.split(/\r?\n/, 1)[0] === heading);
+        const link = `../Reference/${page}%20Setup.md`;
+        assert.ok(section?.includes(`](${link})`), `missing ${heading} guide`);
+        const directory = path.dirname(path.join(repoRoot, ...guide.path));
+        assert.ok(fs.existsSync(path.resolve(directory, decodeURIComponent(link))), link);
+      }
+    }
 
     assert.match(markdown, /does \*\*not\*\* add the\s+JVM artifacts/);
     assert.match(markdown, /LightGBMClassifier does not exist in the JVM/);
