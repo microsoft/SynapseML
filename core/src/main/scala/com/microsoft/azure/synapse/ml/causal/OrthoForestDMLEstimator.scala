@@ -44,6 +44,7 @@ class OrthoForestDMLEstimator(override val uid: String)
     * @return The trained DoubleML model, from which you can get Ate and Ci values
     */
   override def fit(dataset: Dataset[_]): OrthoForestDMLModel = {
+    validateSampleSplitRatio()
     require(getNumTrees > 0, "You need at least one tree in a forest")
     val treatmentColType = dataset.schema(getTreatmentCol).dataType
     require(treatmentColType == DoubleType,
