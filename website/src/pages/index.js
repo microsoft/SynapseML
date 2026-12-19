@@ -445,7 +445,7 @@ pyspark --repositories "${repository}" --packages "${spark35.coordinate}"`}
                 <TabItem value="Docker">
                   <p>
                     Check out the branch for your Spark runtime, then{" "}
-                    <Link to={useBaseUrl("docs/next/Reference/Docker%20Setup")}>
+                    <Link to={useBaseUrl("docs/Reference/Docker%20Setup")}>
                       build and run the demo image locally
                     </Link>{" "}
                     to try the sample notebooks in Jupyter.
