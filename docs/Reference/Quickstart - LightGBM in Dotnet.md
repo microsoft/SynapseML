@@ -5,7 +5,7 @@ description: How the former SynapseML .NET bindings trained a binary LightGBM cl
 ---
 
 :::caution
-SynapseML 1.2.0 does not publish the .NET NuGet packages used by this example.
+SynapseML 1.2.1 does not publish the .NET NuGet packages used by this example.
 The C# excerpt below is for readers of [older applications](./Dotnet%20Setup.md),
 not a runnable quickstart. For new projects, [install SynapseML](../Get%20Started/Install%20SynapseML.md)
 and see [LightGBM on Apache Spark](../Explore%20Algorithms/LightGBM/Overview.md).
