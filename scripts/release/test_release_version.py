@@ -91,6 +91,25 @@ TaskKey[Unit]("releaseVersionChecks") := {
   assert(resolve(Map.empty) == "1.1.4-SNAPSHOT")
   assert(resolve(Map("BUILD_SOURCEBRANCH" -> "refs/tags/v1.1.4")) == "1.1.4-SNAPSHOT")
   assert(resolve(valid - "SYNAPSEML_RELEASE_TAG") == "1.1.4-SNAPSHOT")
+  def fabricId(id: String): Map[String, String] = Map("SYNAPSEML_FABRIC_SNAPSHOT_ID" -> id)
+  val fabric = fabricId("123-1")
+  val snapshot = "1.1.4-python3.13-3-abcdef12-SNAPSHOT"
+  val isolated = ReleaseVersion.resolve(snapshot, fabric, directory)
+  assert(isolated == "1.1.4-python3.13-3-abcdef12-fabric-123-1-SNAPSHOT")
+  assert(ReleaseVersion.resolve(snapshot, Map.empty, directory) == snapshot)
+  Seq("1-1", "123-1", "123-2", "124-1", "1020-10").foreach { id =>
+    assert(resolve(fabricId(id)) == s"1.1.4-fabric-$id-SNAPSHOT")
+  }
+  assert(BuildUtils.pythonizedVersion(isolated) == "1.1.4+python3.13.3.abcdef12.fabric.123.1.snapshot")
+  assert(ReleaseVersion.mayOverwrite("maven", s"group/artifact/$isolated"))
+  Seq("", "0-1", "1-0", "01-1", "1-01", "123", "123-", "-1", "123-1-2", " 123-1", "123-1 ", "123-1\\n",
+    "123/1", "../1-1", "123-$(System.JobAttempt)", "$(Build.BuildId)-1", "$(Build.BuildId)-$(System.JobAttempt)"
+  ).foreach { id =>
+    val failure = scala.util.Try(resolve(fabricId(id))).failed.get
+    assert(failure.isInstanceOf[IllegalArgumentException])
+    assert(failure.getMessage.contains("SYNAPSEML_FABRIC_SNAPSHOT_ID"))
+  }
+  assert(resolve(valid ++ fabric) == "1.1.4")
   assert(resolve(valid) == "1.1.4")
   assert(resolve(valid.updated("SYNAPSEML_RELEASE_TAG",
     "refs/tags/v1.1.4-python3.11")) == "1.1.4-python3.11")

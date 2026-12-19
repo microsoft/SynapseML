@@ -59,6 +59,21 @@ def test_indentation_in_html_output_is_not_markdown_code():
     assert strip_html_styles(output, markdown=False) == "    <p >Example</p>"
 
 
+def test_rendered_styles_do_not_consume_comments_or_quoted_attributes():
+    comment = '<!-- <style>example</style><p style="color: red"> -->'
+    title = """title='example style="color: red"'"""
+    html = f'{comment}<styled {title} STYLE = "color: green">text</styled>'
+    css = "    <STYLE scoped>p { color: green; }</STYLE >"
+    assert strip_html_styles(html + css, markdown=False) == (
+        f"{comment}<styled {title} >text</styled>    "
+    )
+
+
+def test_multi_backtick_spans_and_unclosed_fences_preserve_styles():
+    code = '`` `<b style="color: red">` ``\n\n~~~html\n<style>example</style>'
+    assert strip_html_styles(code) == code
+
+
 def test_ci_cognitive_samples_keep_key_auth_and_use_central_region():
     markdown = """```python
 cognitiveKey = os.environ.get("COGNITIVE_API_KEY", getSecret("cognitive-api-key"))

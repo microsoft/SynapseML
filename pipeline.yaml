@@ -599,6 +599,8 @@ jobs:
   pool:
     vmImage: $(UBUNTU_VERSION)
   variables:
+    # Keep the JARs hashed by the native probe out of the shared snapshot used by parallel publishers.
+    SYNAPSEML_FABRIC_SNAPSHOT_ID: '$(Build.BuildId)-$(System.JobAttempt)'
     sempy-integration-certificate: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.certificate'] ]
     fabric-certificate-account: $[ dependencies.FabricTestCertificate.outputs['fabricCertificate.account'] ]
     lightgbmArm64NativesArtifact: $[ dependencies.BuildLightGBMArm64Natives.outputs['publishNatives.artifactName'] ]
@@ -715,6 +717,7 @@ jobs:
             'e2e_step=not-started' \
             > "$artifact_root/run-metadata.txt"
         fi
+        printf 'fabric_snapshot_id=%s\n' "${SYNAPSEML_FABRIC_SNAPSHOT_ID:-unavailable}" >> "$artifact_root/run-metadata.txt"
         if ! grep -q '^e2e_step=' "$artifact_root/run-metadata.txt"; then
           printf '%s\n' 'e2e_step=not-started' >> "$artifact_root/run-metadata.txt"
         fi
@@ -1768,7 +1771,7 @@ jobs:
         # recomputed by a later sbt session. Making the tree clean is what makes
         # every session agree. The OSS side already demonstrates the end state: its
         # checkout is never edited, so its version carries no timestamp at all
-        # (1.2.0-python3.13-102-bfba9c82-SNAPSHOT in that same build).
+        # (the version ended in -python3.13-102-bfba9c82-SNAPSHOT in that build).
         #
         # Committing is enough on its own: 'git describe --dirty', which is what
         # dynver reads, only considers modifications to tracked files, and sbt's
@@ -1878,6 +1881,27 @@ jobs:
       # packages this job's Scala lane runs, and that lane already exports
       # CREATE_SEMPY_WRITER=false, which is the non-conda path in Internal's template.
       condition: and(succeeded(), eq(variables['COMPAT_LANE'], 'python'))
+    - bash: |
+        set -e
+        : "${OSS_VERSION:?Missing version from Publish OSS to local Maven}"
+        # SBT uses the synapseml environment to build wheels. The tests run in synapseml-internal.
+        python_version=$(bash tools/ci/get_python_version.sh)
+        conda create --yes -n synapseml -c conda-forge "python=$python_version" setuptools wheel
+        export SBT_OPTS="-Xmx4G -Xss2M -Duser.timezone=GMT"
+        sbt "set ThisBuild / version := \"$OSS_VERSION\"" packageSynapseML
+        shopt -s nullglob
+        wheels=(target/scala-*/generated/package/python/synapseml-*.whl)
+        if [ "${#wheels[@]}" -ne 1 ] || [ ! -f "${wheels[0]}" ]; then
+          echo "Expected one OSS wheel for $OSS_VERSION, found ${#wheels[@]}: ${wheels[*]:-none}" >&2
+          exit 1
+        fi
+        eval "$(conda shell.bash hook)"
+        conda activate synapseml-internal
+        python -m pip install --no-index --no-deps --force-reinstall "${wheels[0]}"
+      workingDirectory: $(Build.SourcesDirectory)
+      displayName: 'Install OSS wheel for Internal Python'
+      condition: and(succeeded(), eq(variables['COMPAT_LANE'], 'python'))
+      timeoutInMinutes: 20
     - task: AzureKeyVault@2
       displayName: 'Fetch AI service secrets'
       # Scala lane only. 'Run Internal Scala tests' is the sole consumer -- it maps the
@@ -2017,6 +2041,28 @@ jobs:
           conda activate synapseml-internal
           export CREATE_SEMPY_WRITER=false
           export SBT_OPTS="-Xmx4G -Xss2M -Duser.timezone=GMT"
+          check_oss_python() {
+            python - "$(Build.SourcesDirectory)" <<'PY'
+          import os
+          import sys
+          from importlib.metadata import version
+          from pathlib import Path
+          from packaging.version import Version
+          from synapse.ml.core.schema import Utils
+
+          expected = Version(os.environ["OSS_VERSION"].replace("-", "+", 1))
+          installed = Version(version("synapseml"))
+          imported = Path(Utils.__file__)
+          source = Path(sys.argv[1]) / "core/src/main/python/synapse/ml/core/schema/Utils.py"
+          details = f"Internal must import the OSS candidate {expected}; installed {installed} from {imported}"
+          if installed != expected:
+              raise SystemExit(f"{details}: version mismatch")
+          if imported.read_bytes() != source.read_bytes():
+              raise SystemExit(f"{details}: Utils.py content mismatch")
+          print(f"Verified SynapseML {expected} from {imported}")
+          PY
+          }
+          check_oss_python
           # The fixture script builds several models in-process and then launches a
           # JVM for a Spark session. That launch failed once with JAVA_GATEWAY_EXITED,
           # which pyspark reports without surfacing any JVM stderr, so record the
@@ -2046,6 +2092,7 @@ jobs:
           export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }--ignore=typing"
           echo "Running non-live and isolated typing tests against OSS $OSS_VERSION..."
           sbt testPythonAIFuncCommon
+          check_oss_python
       condition: and(succeeded(), eq(variables['COMPAT_LANE'], 'python'))
     - task: PublishTestResults@2
       displayName: 'Publish Internal Scala Test Results'

@@ -10,7 +10,9 @@ import fnmatch
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -482,6 +484,24 @@ def test_native_workload_runs_without_fabric_access_but_never_submits_a_job():
     assert "com.microsoft.azure.synapse.ml.nbtest.FabricNativeTests" not in misc
 
 
+def test_fabric_snapshot_is_private_to_one_build_and_job_attempt():
+    data = yaml.safe_load(_pipeline_text())
+    fabric = next(job for job in _jobs(data["jobs"]) if job["job"] == "FabricE2E")
+    variable = "SYNAPSEML_FABRIC_SNAPSHOT_ID"
+    snapshot_id = fabric["variables"].pop(variable)
+    assert snapshot_id == "$(Build.BuildId)-$(System.JobAttempt)"
+    # Only the evidence collector may read the variable in the pipeline itself.
+    collector = next(
+        step
+        for step in fabric["steps"]
+        if step.get("displayName") == "Collect Fabric E2E evidence"
+    )
+    assert variable in collector["bash"]
+    assert yaml.safe_dump(data).upper().count(variable) == 1
+    for template in (REPO_ROOT / "templates").rglob("*.y*ml"):
+        assert variable not in template.read_text().upper(), template
+
+
 def test_fabric_e2e_cleans_stale_artifacts_before_running_tests():
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
@@ -699,6 +719,7 @@ def test_fabric_certificate_is_read_only_on_the_approved_pool():
         assert job["variables"]["sempy-integration-certificate"] == mapping
     # Fabric E2E takes the account from the same fetch, so the pair always matches.
     assert jobs["FabricE2E"]["variables"] == {
+        "SYNAPSEML_FABRIC_SNAPSHOT_ID": "$(Build.BuildId)-$(System.JobAttempt)",
         "sempy-integration-certificate": mapping,
         "fabric-certificate-account": account_mapping,
         "lightgbmArm64NativesArtifact": NATIVES_ARTIFACT_VAR,
@@ -935,13 +956,14 @@ def test_fabric_preflight_stops_without_certificate_or_account(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Fabric pipeline scripts require Bash")
+@pytest.mark.parametrize("snapshot_id", ["123-2", "", None])
 @pytest.mark.parametrize(
     "cleanup_exit,e2e_exit,native",
     [(0, 0, "pass"), (17, 0, "missing"), (0, 23, "failure"), (None, 0, "missing")]
     + [(0, 0, state) for state in ("missing", "skipped", "failure", "error")],
 )
 def test_fabric_preflight_scripts_preserve_exit_codes_and_evidence(
-    tmp_path, cleanup_exit, e2e_exit, native
+    tmp_path, cleanup_exit, e2e_exit, native, snapshot_id
 ):
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
@@ -979,6 +1001,10 @@ exit "$MOCK_SBT_EXIT"
     report = "TEST-com.microsoft.azure.synapse.ml.nbtest.FabricNativeTests.xml"
     env["NATIVE_REPORT"] = str(source / "target" / "test-reports" / report)
     env["NATIVE"] = native
+    if snapshot_id is None:
+        env.pop("SYNAPSEML_FABRIC_SNAPSHOT_ID", None)
+    else:
+        env["SYNAPSEML_FABRIC_SNAPSHOT_ID"] = snapshot_id
     env["INTEGRATION_CERTIFICATE"] = "test-certificate"
     env["INTEGRATION_ACCOUNT"] = "test-admin@test-tenant.onmicrosoft.com"
 
@@ -1012,6 +1038,7 @@ exit "$MOCK_SBT_EXIT"
     assert (artifact_root / "test-reports" / report).is_file() == (native != "missing")
     metadata = (artifact_root / "run-metadata.txt").read_text()
     assert "source_version=test-source-sha" in metadata
+    assert f"fabric_snapshot_id={snapshot_id or 'unavailable'}" in metadata.splitlines()
     if cleanup_exit is None:
         assert "cleanup_step=not-started" in metadata
         assert "e2e_step=not-started" in metadata
@@ -1060,6 +1087,88 @@ def test_internal_python_adapts_typing_package_data_to_current_codegen():
     assert "utils/typing_build_support.py" in script
 
 
+@pytest.mark.skipif(os.name != "posix", reason="InternalCompat scripts require Bash")
+def test_internal_python_installs_one_candidate_wheel_before_packaging(tmp_path):
+    jobs = {j.get("job"): j for j in _jobs(yaml.safe_load(_pipeline_text())["jobs"])}
+    steps = jobs["InternalCompat"]["steps"]
+    names = [step.get("displayName") for step in steps]
+    index = names.index("Install OSS wheel for Internal Python")
+    assert names.index("Create Internal conda env") < index
+    assert index < names.index("Package Internal Python against OSS")
+    assert steps[index]["workingDirectory"] == "$(Build.SourcesDirectory)"
+    assert (
+        steps[index]["condition"]
+        == "and(succeeded(), eq(variables['COMPAT_LANE'], 'python'))"
+    )
+
+    script = steps[index]["bash"]
+    output = tmp_path / "target/scala-2.13/generated/package/python"
+    output.mkdir(parents=True)
+    wheel = output / "synapseml-99.8.7+spark4.1-py2.py3-none-any.whl"
+    commands = r"""
+        conda() {
+            case "$1" in
+                create) echo "conda $*" ;;
+                shell.bash) echo "echo conda $*" ;;
+                activate) export ACTIVE="$2" ;;
+                *) return 1 ;;
+            esac
+        }
+        sbt() { printf 'sbt [%s]\n' "$@"; }
+        python() { echo "$ACTIVE python $*"; }
+    """
+    (tmp_path / "environment.yml").write_text("dependencies:\n  - python=3.13\n")
+    (tmp_path / "tools/ci").mkdir(parents=True)
+    shutil.copyfile(
+        REPO_ROOT / "tools/ci/get_python_version.sh",
+        tmp_path / "tools/ci/get_python_version.sh",
+    )
+
+    def run(version="99.8.7-spark4.1"):
+        return subprocess.run(
+            ["bash", "-c", commands + script],
+            cwd=tmp_path,
+            env={"PATH": os.environ["PATH"], "OSS_VERSION": version},
+            text=True,
+            capture_output=True,
+        )
+
+    missing = run("")
+    assert missing.returncode != 0
+    assert "Missing version from Publish OSS to local Maven" in missing.stderr
+    assert not missing.stdout
+
+    def reject_wheels(count, *paths):
+        result = run()
+        assert result.returncode != 0
+        assert (
+            f"Expected one OSS wheel for 99.8.7-spark4.1, found {count}"
+            in result.stderr
+        )
+        for path in paths:
+            assert path.relative_to(tmp_path).as_posix() in result.stderr
+        assert "pip install" not in result.stdout
+
+    reject_wheels(0)
+    wheel.mkdir()
+    reject_wheels(1, wheel)
+    wheel.rmdir()
+    wheel.touch()
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "conda create --yes -n synapseml -c conda-forge python=3.13 setuptools wheel",
+        'sbt [set ThisBuild / version := "99.8.7-spark4.1"]',
+        "sbt [packageSynapseML]",
+        "conda shell.bash hook",
+        "synapseml-internal python -m pip install --no-index --no-deps --force-reinstall "
+        + wheel.relative_to(tmp_path).as_posix(),
+    ]
+    stale = output / "synapseml-99.8.6-py2.py3-none-any.whl"
+    stale.touch()
+    reject_wheels(2, wheel, stale)
+
+
 def test_internal_python_isolates_typing_from_spark_tests():
     data = yaml.safe_load(_pipeline_text())
     jobs = {j.get("job"): j for j in _jobs(data["jobs"])}
@@ -1077,6 +1186,81 @@ def test_internal_python_isolates_typing_from_spark_tests():
     assert "sbt testPythonExcludeAIFunc" not in script
     assert "COMPAT_LANE" in test_step["condition"]
     assert "python" in test_step["condition"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="InternalCompat scripts require Bash")
+@pytest.mark.parametrize(
+    "oss_version,installed_version",
+    [
+        ("99.8.7", "99.8.7"),
+        ("99.8.7-spark4.1", "99.8.7+spark4.1"),
+        (
+            "99.8.6-python3.13-4-42b2e4df-SNAPSHOT",
+            "99.8.6+python3.13.4.42b2e4df.snapshot",
+        ),
+    ],
+)
+def test_internal_python_rejects_a_stale_version_or_shadowed_helper(
+    tmp_path, oss_version, installed_version
+):
+    jobs = {j.get("job"): j for j in _jobs(yaml.safe_load(_pipeline_text())["jobs"])}
+    script = next(
+        step["inputs"]["inlineScript"]
+        for step in jobs["InternalCompat"]["steps"]
+        if step.get("displayName") == "Run Internal Python compatibility tests"
+    )
+    call = "\ncheck_oss_python\n"
+    end = script.index(call) + len(call)
+    check = script[script.index("check_oss_python()") : end]
+    assert end < script.index("make_mlflow_models.py")
+    assert script.rindex(call) > script.index("sbt testPythonAIFuncCommon")
+
+    helper = Path("synapse/ml/core/schema/Utils.py")
+    source = tmp_path / "core/src/main/python" / helper
+    installed = tmp_path / helper
+    for file in (source, installed):
+        file.parent.mkdir(parents=True)
+        file.write_text("candidate = True\n")
+    for package in helper.parents:
+        if package != Path("."):
+            (tmp_path / package / "__init__.py").touch()
+    metadata = tmp_path / f"synapseml-{installed_version}.dist-info/METADATA"
+    metadata.parent.mkdir()
+    metadata.write_text(f"Name: synapseml\nVersion: {installed_version}\n")
+    interpreter = f'python() {{ {shlex.quote(sys.executable)} -E -B "$@"; }}\n'
+
+    def run(version):
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                interpreter + check.replace("$(Build.SourcesDirectory)", "."),
+            ],
+            cwd=tmp_path,
+            env={"PATH": os.environ["PATH"], "OSS_VERSION": version},
+            capture_output=True,
+            text=True,
+        )
+
+    result = run(oss_version)
+    assert result.returncode == 0, result.stderr
+    assert f"Verified SynapseML {installed_version} from {installed}" in result.stdout
+    stale = run("99.8.6-python3.13-3-abcdef12-SNAPSHOT")
+    assert stale.returncode != 0
+    assert (
+        "Internal must import the OSS candidate 99.8.6+python3.13.3.abcdef12.snapshot"
+        in stale.stderr
+    )
+    assert f"installed {installed_version} from {installed}" in stale.stderr
+    assert "version mismatch" in stale.stderr
+    installed.write_text("candidate = False\n")
+    shadowed = run(oss_version)
+    assert shadowed.returncode != 0
+    assert (
+        f"Internal must import the OSS candidate {installed_version}" in shadowed.stderr
+    )
+    assert f"installed {installed_version} from {installed}" in shadowed.stderr
+    assert "Utils.py content mismatch" in shadowed.stderr
 
 
 @pytest.mark.parametrize(
@@ -1692,8 +1876,8 @@ def _assert_natives_before(steps, step, template):
 
 
 def test_every_publisher_bundles_lightgbm_arm64_natives():
-    # Every job that runs publishBlob writes the same snapshot coordinate, so any
-    # publisher without the natives could overwrite a bundled jar.
+    # Publishers other than Fabric share a snapshot coordinate, so a publisher
+    # without the natives could overwrite a bundled jar.
     jobs = {job["job"]: job for job in _jobs(yaml.safe_load(_pipeline_text())["jobs"])}
     build = jobs["BuildLightGBMArm64Natives"]
     cache = next(step for step in build["steps"] if step.get("task") == "Cache@2")
