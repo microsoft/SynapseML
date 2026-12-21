@@ -2179,6 +2179,7 @@ def test_spark43_default_rejects_unrequested_fabric_skip(cli, spark43_candidate)
     code, report, _ = cli("status", plan=spark43_candidate)
     assert code == 1
     assert report["actions"][0]["status"] == "unknown"
+    assert "testFabricE2E" in report["actions"][0]["error"]
     assert (
         cli(plan=spark43_candidate, apply=True, extra=["--skip-spark43-fabric"])[0] == 2
     )
@@ -2207,7 +2208,7 @@ def test_spark43_adoption_requires_explicit_fabric_exception(cli, spark43_candid
     assert cli("preflight", plan=plan)[0] == 0
     code, _, error = cli(plan=plan, apply=True, extra=adopt)
     assert code == 2
-    assert "test selection" in error
+    assert "testFabricE2E" in error
     code, report, error = cli(
         plan=plan, apply=True, extra=[*adopt, "--skip-spark43-fabric"]
     )
@@ -2220,16 +2221,65 @@ def test_spark43_adoption_requires_explicit_fabric_exception(cli, spark43_candid
     assert not cli.remote.queued
 
 
-def test_spark43_exception_rejects_other_disabled_tests_and_rewritten_intent(
+def test_spark43_adoption_recovers_waived_intent_after_lost_response(
     cli, spark43_candidate
 ):
-    flag = ["--skip-spark43-fabric"]
-    assert cli(plan=spark43_candidate, apply=True, extra=flag)[0] == 1
-    cli.remote.builds[101]["templateParameters"]["testUnit"] = False
+    plan = spark43_candidate
+    cli.remote.queue_error = RuntimeError("lost queue response")
+    assert cli(plan=plan, apply=True, extra=["--skip-spark43-fabric"])[0] == 1
+    (intent,) = saved(cli)["actions"]
+    assert intent["status"] == "unknown" and intent["build_id"] is None
+    (command,) = cli.remote.queued
+    cli.remote.register(command, 101)
+    other = cli.remote.register(command, 102)
+    other["templateParameters"]["testFabricE2E"] = True
+    code, _, error = cli(
+        plan=plan, apply=True, extra=["--adopt", "maven.oss.spark4.3=102"]
+    )
+    assert code == 2 and "testFabricE2E" in error
+    assert saved(cli)["actions"] == [intent]
+
+    cli.remote.succeed(101, plan, "oss", ["maven"], target="spark4.3")
+    code, report, error = cli(
+        plan=plan, apply=True, extra=["--adopt", "maven.oss.spark4.3=101"]
+    )
+    assert code == 0, error
+    assert report["complete"]
+    (recovered,) = saved(cli)["actions"]
+    assert recovered["build_id"] == 101
+    assert recovered["operation"] == intent["operation"]
+    assert len(cli.remote.queued) == 1
+
+
+@pytest.mark.parametrize(
+    "parameter, diagnostic",
+    [
+        ("testUnit", "testUnit"),
+        ("testR", "testR"),
+        ("publishArtifacts", "artifact publishing requires publishArtifacts=true"),
+        ("testUntrustedName", "test selection"),
+    ],
+)
+def test_spark43_exception_rejects_other_disabled_gates(
+    cli, spark43_candidate, parameter, diagnostic
+):
+    assert (
+        cli(plan=spark43_candidate, apply=True, extra=["--skip-spark43-fabric"])[0] == 1
+    )
+    cli.remote.builds[101]["templateParameters"][parameter] = False
     code, report, _ = cli("status", plan=spark43_candidate)
     assert code == 1
-    assert report["actions"][0]["status"] == "unknown"
-    state = json.loads(cli.state.read_text(encoding="utf-8"))
+    (item,) = report["actions"]
+    assert item["status"] == "unknown"
+    assert diagnostic in item["error"]
+    assert "testUntrustedName" not in item["error"]
+    assert len(cli.remote.queued) == 1
+
+
+def test_spark43_exception_rejects_rewritten_intent(cli, spark43_candidate):
+    flag = ["--skip-spark43-fabric"]
+    assert cli(plan=spark43_candidate, apply=True, extra=flag)[0] == 1
+    state = saved(cli)
     (item,) = state["actions"]
     item["operation"]["parameters"]["testUnit"] = False
     _rewrite_state(cli.state, state)

@@ -72,6 +72,15 @@ FAMILY_ORDER = ("maven", "pip", "upack")
 SPARK43_FABRIC_EXCEPTION_PLAN = (
     "852b18b2eb847c03f149dae68d72b855e4d1eb1ef7b4d9fdbe91912c0c52ac22"
 )
+SPARK43_TEST_PARAMETERS = {
+    "testStyle",
+    "testUnit",
+    "testPython",
+    "testR",
+    "testDatabricksE2E",
+    "testFabricE2E",
+    "testWebsiteSamples",
+}
 ADVISORY_TASKS = {
     "Cache sbt launcher boot": ("d53ccab4-555e-4494-9d06-11db043fb4a9", "2"),
     "Cache sbt ivy dependencies": ("d53ccab4-555e-4494-9d06-11db043fb4a9", "2"),
@@ -1991,12 +2000,23 @@ def _validate_build(plan, action, build, remote):
         )
     parameters = _parameters(build)
     expected = action["operation"]["parameters"]
-    if plan.plan_id == SPARK43_FABRIC_EXCEPTION_PLAN and any(
-        (key.startswith("test") or key == "publishArtifacts")
-        and not _parameter_equal(value, expected.get(key, True))
-        for key, value in parameters.items()
-    ):
-        raise ReleaseError("Azure test selection differs from the approved operation")
+    if plan.plan_id == SPARK43_FABRIC_EXCEPTION_PLAN:
+        if not _parameter_equal(parameters.get("publishArtifacts", True), True):
+            raise ReleaseError(
+                "Azure artifact publishing requires publishArtifacts=true"
+            )
+        for key, value in parameters.items():
+            if not key.startswith("test") or _parameter_equal(
+                value, expected.get(key, True)
+            ):
+                continue
+            if key not in SPARK43_TEST_PARAMETERS:
+                raise ReleaseError(
+                    "Azure test selection differs from the approved operation"
+                )
+            raise ReleaseError(
+                f"Azure template parameter {key} differs from the approved operation"
+            )
     for key, value in expected.items():
         if key not in parameters or not _parameter_equal(parameters[key], value):
             raise ReleaseError(
