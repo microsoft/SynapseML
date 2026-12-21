@@ -3764,6 +3764,11 @@ def verified_evidence(plan, state_path, remote=None):
 def _reconcile(plan, args, service, must_exist=False, deadline=None):
     apply = getattr(args, "apply", False)
     skip_fabric = getattr(args, "skip_spark43_fabric", False)
+    if skip_fabric:
+        # Reject an ineligible request before StateStore claims a ledger path.
+        waived = _operation(
+            plan, build_actions(plan)[0], ["maven"], skip_spark43_fabric=True
+        )
     adoptions = getattr(args, "adopt", [])
     retries = getattr(args, "retry", [])
     context = (
@@ -3779,15 +3784,21 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
         state = store.state if store is not None else _new_state(plan)
         if skip_fabric:
             action = state["actions"][0]
-            waived = _operation(plan, action, ["maven"], skip_spark43_fabric=True)
             if action["operation"] is not None and action["operation"] != waived:
                 raise ReleaseError("Cannot change Fabric selection after submission")
             action["command"] = waived["command"]
-        elif apply and any(
-            action["operation"] is None and "testFabricE2E=false" in action["command"]
-            for action in state["actions"]
-        ):
-            raise ReleaseError("Repeat --skip-spark43-fabric to approve the preview")
+        elif plan.plan_id == SPARK43_FABRIC_EXCEPTION_PLAN:
+            (action,) = state["actions"]
+            if (
+                action["operation"] is None
+                and "testFabricE2E=false" in action["command"]
+            ):
+                if apply:
+                    raise ReleaseError(
+                        "Repeat --skip-spark43-fabric to approve the preview"
+                    )
+                if args.command == "preflight":
+                    action["command"] = _operation(plan, action, ["maven"])["command"]
         policy, destinations, inventory, dependencies = _probes(plan, service)
         if state["destinations"] is not None and state["destinations"] != destinations:
             raise ReleaseError(

@@ -554,6 +554,8 @@ Use the updated operator from `master`. Keep the tagged source and plan unchange
 
 The exception skips the Fabric job and its certificate fetch on this tag.
 All other tests, human approvals, and primary wheel requirements still apply.
+Before submission, run `preflight` without the flag to restore the default Fabric check.
+After submission, the operator cannot change the recorded selection.
 
 ## Before the automation PR is merged
 
