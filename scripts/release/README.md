@@ -539,6 +539,22 @@ Maven `1.2.0-spark4.3` and `SynapseMLExamplesv1.2.0-spark4.3.dbc`, not PyPI,
 API docs or release notes. Private publisher plans reject `spark4.3` because it
 has no private publisher jobs.
 
+### Fabric exception for Spark 4.3 in 1.2.1
+
+Fabric supplied Spark 4.2 for the Spark 4.3 probe. This is not a passing Fabric test.
+Only the standalone public Maven plan for `1.2.1-spark4.3` at
+`f50116d807738b1fe0a50740bab89003bebc7564` supports `--skip-spark43-fabric`.
+Use the updated operator from `master`. Keep the tagged source and plan unchanged.
+
+1. Record the release owner's authorization for the exception with the exact plan ID.
+2. Add `--skip-spark43-fabric` to `preflight` and the read-only `resume` in step 3.
+3. Verify that the only action is `maven.oss.spark4.3` with `testFabricE2E: false`.
+4. After publication approval, repeat the flag with `resume --apply --approve-plan "$REVIEWED_PLAN_ID"`.
+5. Use `status` without the flag. Verify the selection in the Azure run and producer evidence.
+
+The exception skips the Fabric job and its certificate fetch on this tag.
+All other tests, human approvals, and primary wheel requirements still apply.
+
 ## Before the automation PR is merged
 
 Normal tagging requires primary source on master; new preparation/notes

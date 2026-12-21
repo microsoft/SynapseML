@@ -2116,10 +2116,118 @@ def test_spark43_follow_on_plan_queues_only_its_public_maven_tag(cli):
     assert command[command.index("--id") + 1] == "17563"
     assert command[command.index("--branch") + 1] == "refs/tags/v1.1.4-spark4.3"
     assert command[command.index("--commit-id") + 1] == OSS_SHA
+    assert "testFabricE2E" not in command_values(command, "--parameters")
     cli.remote.succeed(101, plan, "oss", ["maven"], target="spark4.3")
     code, report, error = cli(plan=plan, apply=True)
     assert code == 0, error
     assert report["complete"]
+
+
+@pytest.fixture
+def spark43_candidate(cli):
+    cli.remote.oss_commit = "f50116d807738b1fe0a50740bab89003bebc7564"
+    cli.remote.missing = {("oss", "maven")}
+    return matrix.build_plan(
+        "1.2.1",
+        target_keys=["spark4.3"],
+        oss_commits={"spark4.3": cli.remote.oss_commit},
+    )
+
+
+def test_spark43_fabric_opt_out_is_bound_to_the_operation_and_evidence(
+    cli, spark43_candidate
+):
+    plan = spark43_candidate
+    flag = ["--skip-spark43-fabric"]
+    code, preview, error = cli("preflight", plan=plan, extra=flag)
+    assert code == 0, error
+    assert preview["actions"][0]["testFabricE2E"] is False
+    assert cli(plan=plan, apply=True)[0] == 2
+    assert not cli.remote.queued
+    default = ops.build_actions(plan)[0]
+    code, _, error = cli(plan=plan, apply=True, extra=flag)
+    assert code == 1, error
+    (command,) = cli.remote.queued
+    assert command_values(command, "--parameters") == {
+        **command_values(default["command"], "--parameters"),
+        "testFabricE2E": "false",
+    }
+    cli.remote.succeed(101, plan, "oss", ["maven"], target="spark4.3")
+    code, report, error = cli("status", plan=plan)
+    assert code == 0, error
+    assert report["actions"][0]["testFabricE2E"] is False
+    evidence = ops.verified_evidence(plan, cli.state, cli.remote)
+    ops.validate_producer_evidence(plan, evidence)
+    (run,) = evidence["producer_evidence"]["runs"]
+    assert run["operation"]["id"] != ops._operation(plan, default, ["maven"])["id"]
+    assert run["build"]["templateParameters"]["testFabricE2E"] is False
+    run["operation"]["parameters"]["testFabricE2E"] = 0
+    with pytest.raises(ops.ReleaseError, match="approved action subset"):
+        ops.validate_producer_evidence(plan, evidence)
+    del cli.remote.builds[101]["templateParameters"]["testFabricE2E"]
+    code, report, _ = cli(plan=plan, apply=True)
+    assert code == 1
+    assert report["actions"][0]["status"] == "unknown"
+    assert len(cli.remote.queued) == 1
+
+
+def test_spark43_default_rejects_unrequested_fabric_skip(cli, spark43_candidate):
+    assert cli(plan=spark43_candidate, apply=True)[0] == 1
+    assert "testFabricE2E" not in command_values(cli.remote.queued[0], "--parameters")
+    cli.remote.builds[101]["templateParameters"]["testFabricE2E"] = False
+    code, report, _ = cli("status", plan=spark43_candidate)
+    assert code == 1
+    assert report["actions"][0]["status"] == "unknown"
+    assert (
+        cli(plan=spark43_candidate, apply=True, extra=["--skip-spark43-fabric"])[0] == 2
+    )
+    assert len(cli.remote.queued) == 1
+
+
+def test_spark43_exception_rejects_other_disabled_tests_and_rewritten_intent(
+    cli, spark43_candidate
+):
+    flag = ["--skip-spark43-fabric"]
+    assert cli(plan=spark43_candidate, apply=True, extra=flag)[0] == 1
+    cli.remote.builds[101]["templateParameters"]["testUnit"] = False
+    code, report, _ = cli("status", plan=spark43_candidate)
+    assert code == 1
+    assert report["actions"][0]["status"] == "unknown"
+    state = json.loads(cli.state.read_text(encoding="utf-8"))
+    (item,) = state["actions"]
+    item["operation"]["parameters"]["testUnit"] = False
+    _rewrite_state(cli.state, state)
+    code, _, error = cli(plan=spark43_candidate, apply=True, extra=flag)
+    assert code == 2
+    assert "approved operation" in error
+    assert len(cli.remote.queued) == 1
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [["master"], ["spark4.0"], ["spark4.1"], ["master", "spark4.3"], ["spark4.3"]],
+)
+def test_spark43_fabric_opt_out_rejects_other_plans_before_probes(cli, targets):
+    plan = matrix.build_plan(
+        "1.2.1", target_keys=targets, oss_commits={key: OSS_SHA for key in targets}
+    )
+    code, _, error = cli(plan=plan, apply=True, extra=["--skip-spark43-fabric"])
+    assert code == 2
+    assert "standalone Spark 4.3" in error
+    assert not cli.remote.inventory_calls and not cli.remote.queued
+
+
+def test_spark43_exception_rejects_private_publisher(cli):
+    plan = release_plan(
+        families=["pip"],
+        repositories=["internal"],
+        scope="internal-only",
+        internal_patch="1",
+    )
+    code, _, error = cli(plan=plan, apply=True, extra=["--skip-spark43-fabric"])
+    assert code == 2
+    assert "standalone Spark 4.3" in error
+    assert not cli.remote.inventory_calls and not cli.remote.queued
 
 
 def test_maven_queue_has_exact_release_source_and_contract_parameters(cli):
