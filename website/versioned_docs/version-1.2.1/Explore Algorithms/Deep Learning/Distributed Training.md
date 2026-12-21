@@ -48,7 +48,7 @@ The current version is based on pytorch_lightning v1.5.0 and torchvision v0.12.0
 By providing a spark dataframe that contains an 'imageCol' and 'labelCol', you could directly apply 'transform' function
 on it with DeepVisionClassifier.
 ```python
-train_df = spark.createDataframe([
+train_df = spark.createDataFrame([
     ("PATH_TO_IMAGE_1.jpg", 1),
     ("PATH_TO_IMAGE_2.jpg", 2)
 ], ["image", "label"])
