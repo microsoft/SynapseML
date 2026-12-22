@@ -2134,18 +2134,27 @@ def spark43_candidate(cli):
     )
 
 
+@pytest.fixture
+def spark43_approval(cli, spark43_candidate):
+    flag = ["--skip-spark43-fabric"]
+    code, preview, error = cli("preflight", plan=spark43_candidate, extra=flag)
+    assert code == 0, error
+    (item,) = preview["actions"]
+    assert item["testFabricE2E"] is False
+    return [*flag, "--approve-operation", item["operation_id"]]
+
+
 def test_spark43_fabric_opt_out_is_bound_to_the_operation_and_evidence(
-    cli, spark43_candidate
+    cli, spark43_candidate, spark43_approval
 ):
     plan = spark43_candidate
-    flag = ["--skip-spark43-fabric"]
-    code, preview, error = cli("preflight", plan=plan, extra=flag)
-    assert code == 0, error
-    assert preview["actions"][0]["testFabricE2E"] is False
+    code, preview, error = cli(plan=plan, extra=["--skip-spark43-fabric"])
+    assert code == 1, error
+    assert preview["actions"][0]["operation_id"] == spark43_approval[-1]
     assert cli(plan=plan, apply=True)[0] == 2
     assert not cli.remote.queued
     default = ops.build_actions(plan)[0]
-    code, _, error = cli(plan=plan, apply=True, extra=flag)
+    code, _, error = cli(plan=plan, apply=True, extra=spark43_approval)
     assert code == 1, error
     (command,) = cli.remote.queued
     assert command_values(command, "--parameters") == {
@@ -2160,6 +2169,7 @@ def test_spark43_fabric_opt_out_is_bound_to_the_operation_and_evidence(
     evidence = ops.verified_evidence(plan, cli.state, cli.remote)
     ops.validate_producer_evidence(plan, evidence)
     (run,) = evidence["producer_evidence"]["runs"]
+    assert run["operation"]["id"] == spark43_approval[-1]
     assert run["operation"]["id"] != ops._operation(plan, default, ["maven"])["id"]
     assert run["build"]["templateParameters"]["testFabricE2E"] is False
     run["operation"]["parameters"]["testFabricE2E"] = 0
@@ -2170,6 +2180,44 @@ def test_spark43_fabric_opt_out_is_bound_to_the_operation_and_evidence(
     assert code == 1
     assert report["actions"][0]["status"] == "unknown"
     assert len(cli.remote.queued) == 1
+
+
+@pytest.mark.parametrize("preview", [None, "default"])
+def test_spark43_waived_apply_requires_a_saved_waived_preview(
+    cli, spark43_candidate, preview
+):
+    plan = spark43_candidate
+    if preview:
+        assert cli("preflight", plan=plan)[0] == 0
+    before = cli.state.read_bytes() if preview else None
+    (item,) = ops.build_actions(plan)
+    waived = ops._operation(plan, item, ["maven"], skip_spark43_fabric=True)
+    code, _, error = cli(
+        plan=plan,
+        apply=True,
+        extra=["--skip-spark43-fabric", "--approve-operation", waived["id"]],
+    )
+    assert code == 2 and "preflight" in error
+    if preview:
+        assert cli.state.read_bytes() == before
+    else:
+        assert not cli.state.exists()
+        assert not (cli.state.parent / f".release-plan-{plan.plan_id}.json").exists()
+    assert not cli.remote.queued
+
+
+def test_spark43_waived_preview_requires_its_own_approval(cli, spark43_candidate):
+    plan = spark43_candidate
+    flag = ["--skip-spark43-fabric"]
+    assert cli("preflight", plan=plan, extra=flag)[0] == 0
+    before = cli.state.read_bytes()
+    (item,) = ops.build_actions(plan)
+    default_id = ops._operation(plan, item, ["maven"])["id"]
+    for extra in (flag, [*flag, "--approve-operation", default_id]):
+        code, _, error = cli(plan=plan, apply=True, extra=extra)
+        assert code == 2 and "--approve-operation" in error
+        assert cli.state.read_bytes() == before
+    assert not cli.remote.queued
 
 
 def test_spark43_default_rejects_unrequested_fabric_skip(cli, spark43_candidate):
@@ -2186,13 +2234,18 @@ def test_spark43_default_rejects_unrequested_fabric_skip(cli, spark43_candidate)
     assert len(cli.remote.queued) == 1
 
 
-def test_spark43_preflight_can_withdraw_unsubmitted_exception(cli, spark43_candidate):
+def test_spark43_preflight_can_withdraw_unsubmitted_exception(
+    cli, spark43_candidate, spark43_approval
+):
     plan = spark43_candidate
-    assert cli("preflight", plan=plan, extra=["--skip-spark43-fabric"])[0] == 0
     assert cli(plan=plan, apply=True)[0] == 2
     code, preview, error = cli("preflight", plan=plan)
     assert code == 0, error
     assert "testFabricE2E" not in preview["actions"][0]
+    assert "operation_id" not in preview["actions"][0]
+    assert cli(plan=plan, apply=True, extra=spark43_approval)[0] == 2
+    assert cli(plan=plan, apply=True, extra=spark43_approval[1:])[0] == 2
+    assert not cli.remote.queued
     assert cli(plan=plan, apply=True)[0] == 1
     (command,) = cli.remote.queued
     assert "testFabricE2E" not in command_values(command, "--parameters")
@@ -2222,11 +2275,11 @@ def test_spark43_adoption_requires_explicit_fabric_exception(cli, spark43_candid
 
 
 def test_spark43_adoption_recovers_waived_intent_after_lost_response(
-    cli, spark43_candidate
+    cli, spark43_candidate, spark43_approval
 ):
     plan = spark43_candidate
     cli.remote.queue_error = RuntimeError("lost queue response")
-    assert cli(plan=plan, apply=True, extra=["--skip-spark43-fabric"])[0] == 1
+    assert cli(plan=plan, apply=True, extra=spark43_approval)[0] == 1
     (intent,) = saved(cli)["actions"]
     assert intent["status"] == "unknown" and intent["build_id"] is None
     (command,) = cli.remote.queued
@@ -2261,11 +2314,9 @@ def test_spark43_adoption_recovers_waived_intent_after_lost_response(
     ],
 )
 def test_spark43_exception_rejects_other_disabled_gates(
-    cli, spark43_candidate, parameter, diagnostic
+    cli, spark43_candidate, spark43_approval, parameter, diagnostic
 ):
-    assert (
-        cli(plan=spark43_candidate, apply=True, extra=["--skip-spark43-fabric"])[0] == 1
-    )
+    assert cli(plan=spark43_candidate, apply=True, extra=spark43_approval)[0] == 1
     cli.remote.builds[101]["templateParameters"][parameter] = False
     code, report, _ = cli("status", plan=spark43_candidate)
     assert code == 1
@@ -2276,14 +2327,15 @@ def test_spark43_exception_rejects_other_disabled_gates(
     assert len(cli.remote.queued) == 1
 
 
-def test_spark43_exception_rejects_rewritten_intent(cli, spark43_candidate):
-    flag = ["--skip-spark43-fabric"]
-    assert cli(plan=spark43_candidate, apply=True, extra=flag)[0] == 1
+def test_spark43_exception_rejects_rewritten_intent(
+    cli, spark43_candidate, spark43_approval
+):
+    assert cli(plan=spark43_candidate, apply=True, extra=spark43_approval)[0] == 1
     state = saved(cli)
     (item,) = state["actions"]
     item["operation"]["parameters"]["testUnit"] = False
     _rewrite_state(cli.state, state)
-    code, _, error = cli(plan=spark43_candidate, apply=True, extra=flag)
+    code, _, error = cli(plan=spark43_candidate, apply=True, extra=spark43_approval)
     assert code == 2
     assert "approved operation" in error
     assert len(cli.remote.queued) == 1
@@ -2317,6 +2369,26 @@ def test_spark43_exception_excludes_other_versions_at_same_commit(
     alternate = cli.state.with_name("normal.json")
     code, _, error = cli("preflight", plan=plan, extra=["--state", str(alternate)])
     assert code == 0, error
+
+
+@pytest.mark.parametrize("targets", [["spark4.3"], ["master", "spark4.3"]])
+def test_spark43_other_plans_cannot_adopt_a_fabric_skip(cli, targets):
+    plan = matrix.build_plan(
+        "1.2.2", target_keys=targets, oss_commits={key: OSS_SHA for key in targets}
+    )
+    item = next(a for a in ops.build_actions(plan) if a["target"] == "spark4.3")
+    build = cli.remote.register(item["command"], 101)
+    build["templateParameters"]["testFabricE2E"] = "false"
+    adopt = ["--adopt", "maven.oss.spark4.3=101"]
+    assert cli("preflight", plan=plan)[0] == 0
+    code, _, error = cli(plan=plan, apply=True, extra=adopt)
+    assert code == 2 and "testFabricE2E" in error
+    assert action(saved(cli), "oss", "maven", "spark4.3")["build_id"] is None
+    build["templateParameters"]["testFabricE2E"] = True
+    code, report, error = cli(plan=plan, apply=True, extra=adopt)
+    assert code == 1, error
+    assert action(report, "oss", "maven", "spark4.3")["build_id"] == 101
+    assert not cli.remote.queued
 
 
 def test_spark43_exception_rejects_private_publisher(cli):

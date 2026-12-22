@@ -546,16 +546,21 @@ Only the standalone public Maven plan for `1.2.1-spark4.3` at
 `f50116d807738b1fe0a50740bab89003bebc7564` supports `--skip-spark43-fabric`.
 Use the updated operator from `master`. Keep the tagged source and plan unchanged.
 
-1. Record the release owner's authorization for the exception with the exact plan ID.
-2. Add `--skip-spark43-fabric` to `preflight` and the read-only `resume` in step 3.
-3. Verify that the only action is `maven.oss.spark4.3` with `testFabricE2E: false`.
-4. After publication approval, repeat the flag with `resume --apply --approve-plan "$REVIEWED_PLAN_ID"`.
+1. Save the preview with `preflight --skip-spark43-fabric` and the separate plan and state paths.
+2. Repeat `--skip-spark43-fabric` on the read-only `resume` in step 3.
+3. Verify that both reports show only `maven.oss.spark4.3` with `testFabricE2E: false`
+   and the same `operation_id`. Obtain the release owner's approval of the exact plan
+   and operation IDs. Plan approval alone does not authorize this exception.
+4. Use the same paths with `resume --apply --skip-spark43-fabric`
+   `--approve-plan "$REVIEWED_PLAN_ID" --approve-operation "$REVIEWED_OPERATION_ID"`.
 5. Use `status` without the flag. Verify the selection in the Azure run and producer evidence.
 
 The exception skips the Fabric job and its certificate fetch on this tag.
 All other tests, human approvals, and primary wheel requirements still apply.
 Before submission, run `preflight` without the flag to restore the default Fabric check.
 After submission, the operator cannot change the recorded selection.
+To reconcile a lost response, use `resume --adopt` with plan approval and the original
+ledger. It reuses the recorded operation without either exception flag and queues nothing.
 
 ## Before the automation PR is merged
 

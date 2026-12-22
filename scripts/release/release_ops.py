@@ -2000,6 +2000,9 @@ def _validate_build(plan, action, build, remote):
         )
     parameters = _parameters(build)
     expected = action["operation"]["parameters"]
+    if action["target"] == "spark4.3" and "testFabricE2E" in parameters:
+        # The pipeline defaults to true. Only a validated waived operation overrides it.
+        expected = {"testFabricE2E": True, **expected}
     if plan.plan_id == SPARK43_FABRIC_EXCEPTION_PLAN:
         if not _parameter_equal(parameters.get("publishArtifacts", True), True):
             raise ReleaseError(
@@ -3376,7 +3379,7 @@ def _execute(
     _observe(state)
 
 
-def _report(state, apply):
+def _report(plan, state, apply):
     complete = (
         bool(state["actions"])
         and all(action["status"] == "complete" for action in state["actions"])
@@ -3399,7 +3402,12 @@ def _report(state, apply):
         "actions": [
             {
                 **(
-                    {"testFabricE2E": False}
+                    {
+                        "testFabricE2E": False,
+                        "operation_id": _operation(
+                            plan, action, ["maven"], skip_spark43_fabric=True
+                        )["id"],
+                    }
                     if "testFabricE2E=false" in action["command"]
                     else {}
                 ),
@@ -3699,7 +3707,7 @@ def verified_evidence(plan, state_path, remote=None):
             raise
         store.save()
         report = copy.deepcopy(inventory)
-        if not _report(state, False)["complete"]:
+        if not _report(plan, state, False)["complete"]:
             return report
         groups = {}
         for action in state["actions"]:
@@ -3784,18 +3792,31 @@ def verified_evidence(plan, state_path, remote=None):
 def _reconcile(plan, args, service, must_exist=False, deadline=None):
     apply = getattr(args, "apply", False)
     skip_fabric = getattr(args, "skip_spark43_fabric", False)
+    approval = getattr(args, "approve_operation", None)
+    adoptions = getattr(args, "adopt", [])
+    retries = getattr(args, "retry", [])
+    submit_waiver = apply and skip_fabric and not adoptions and not retries
+    if approval is not None and not submit_waiver:
+        raise ReleaseError(
+            "--approve-operation is only for --apply --skip-spark43-fabric without adoption or retry"
+        )
     if skip_fabric:
         # Reject an ineligible request before StateStore claims a ledger path.
         waived = _operation(
             plan, build_actions(plan)[0], ["maven"], skip_spark43_fabric=True
         )
-    adoptions = getattr(args, "adopt", [])
-    retries = getattr(args, "retry", [])
+        if approval is not None and approval != waived["id"]:
+            raise ReleaseError(
+                "--approve-operation must match the waived Spark 4.3 submission"
+            )
     context = (
         StateStore(
             args.state,
             plan,
-            must_exist=must_exist or args.command == "status" or bool(retries),
+            must_exist=must_exist
+            or args.command == "status"
+            or bool(retries)
+            or submit_waiver,
         )
         if args.state
         else nullcontext(None)
@@ -3806,7 +3827,17 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
             action = state["actions"][0]
             if action["operation"] is not None and action["operation"] != waived:
                 raise ReleaseError("Cannot change Fabric selection after submission")
-            action["command"] = waived["command"]
+            if submit_waiver and action["operation"] is None:
+                if action["command"] != waived["command"]:
+                    raise ReleaseError(
+                        "Save the waived preview with preflight --skip-spark43-fabric before submission"
+                    )
+                if approval is None:
+                    raise ReleaseError(
+                        "Use --approve-operation with the reviewed waived operation_id"
+                    )
+            elif not apply:
+                action["command"] = waived["command"]
         elif plan.plan_id == SPARK43_FABRIC_EXCEPTION_PLAN:
             (action,) = state["actions"]
             if (
@@ -3815,7 +3846,7 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
             ):
                 if apply:
                     raise ReleaseError(
-                        "Repeat --skip-spark43-fabric to approve the preview"
+                        "Repeat --skip-spark43-fabric for the waived preview"
                     )
                 if args.command == "preflight":
                     action["command"] = _operation(plan, action, ["maven"])["command"]
@@ -3861,7 +3892,7 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
             )
         if store is not None:
             store.save()
-        return _report(state, apply)
+        return _report(plan, state, apply)
 
 
 def main(argv=None, remote=None):
@@ -3902,6 +3933,11 @@ def main(argv=None, remote=None):
         if name == "resume":
             command.add_argument("--apply", action="store_true")
             command.add_argument("--approve-plan", metavar="PLAN_ID")
+            command.add_argument(
+                "--approve-operation",
+                metavar="OPERATION_ID",
+                help="Approve the saved operation ID for a new Spark 4.3 Fabric exception",
+            )
             command.add_argument(
                 "--adopt",
                 action="append",
