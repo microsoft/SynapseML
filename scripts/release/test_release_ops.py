@@ -2197,7 +2197,9 @@ def test_spark43_waived_resume_requires_a_saved_waived_preview(
         waived = ops._operation(plan, item, ["maven"], skip_spark43_fabric=True)
         extra += ["--approve-operation", waived["id"]]
     code, _, error = cli(plan=plan, apply=apply, extra=extra)
-    assert code == 2 and "preflight" in error
+    assert code == 2
+    assert "preflight --skip-spark43-fabric" in error
+    assert "same --plan and --state paths" in error
     if preview:
         assert cli.state.read_bytes() == before
     else:

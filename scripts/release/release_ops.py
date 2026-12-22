@@ -1537,10 +1537,11 @@ def inspect_locks(plan, path):
 class StateStore:
     """Directory-local plan claim and exclusive, compare-before-replace writes."""
 
-    def __init__(self, path, plan, must_exist=False):
+    def __init__(self, path, plan, must_exist=False, *, missing_state_error=None):
         self.path, self.lock, self.claim, self.guard = _ledger_paths(path, plan)
         self.plan = plan
         self.must_exist = must_exist
+        self.missing_state_error = missing_state_error
         self.owner = uuid.uuid4().hex
         self.fingerprint = None
         self.owned_locks = {}
@@ -1702,7 +1703,8 @@ class StateStore:
                 self.loaded_version = raw["schema_version"]
             elif self.must_exist:
                 raise ReleaseError(
-                    "Release state does not exist; run preflight or resume first"
+                    self.missing_state_error
+                    or "Release state does not exist; run preflight or resume first"
                 )
             else:
                 self.state = _new_state(self.plan)
@@ -3798,6 +3800,10 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
     resume_waiver = (
         skip_fabric and args.command == "resume" and not adoptions and not retries
     )
+    waiver_preview_error = (
+        "A saved waived preview is required. Run preflight --skip-spark43-fabric "
+        "with the same --plan and --state paths before resume."
+    )
     if approval is not None and not (apply and resume_waiver):
         raise ReleaseError(
             "--approve-operation is only for --apply --skip-spark43-fabric without adoption or retry"
@@ -3819,6 +3825,7 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
             or args.command == "status"
             or bool(retries)
             or resume_waiver,
+            missing_state_error=waiver_preview_error if resume_waiver else None,
         )
         if args.state
         else nullcontext(None)
@@ -3831,9 +3838,7 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
                 raise ReleaseError("Cannot change Fabric selection after submission")
             if resume_waiver and action["operation"] is None:
                 if action["command"] != waived["command"]:
-                    raise ReleaseError(
-                        "Save the waived preview with preflight --skip-spark43-fabric before resume"
-                    )
+                    raise ReleaseError(waiver_preview_error)
                 if apply and approval is None:
                     raise ReleaseError(
                         "Use --approve-operation with the reviewed waived operation_id"
