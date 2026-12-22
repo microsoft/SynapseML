@@ -11,6 +11,7 @@ import com.microsoft.azure.synapse.ml.train.TrainRegressorTestUtilities._
 import org.apache.spark.ml.classification.LogisticRegression
 import org.apache.spark.ml.feature.FastVectorAssembler
 import org.apache.spark.ml.linalg.{Vector, Vectors}
+import org.apache.spark.ml.param.ParamMap
 import org.apache.spark.sql._
 
 /** Tests to validate the functionality of Compute Per Instance Statistics module. */
@@ -32,6 +33,48 @@ class VerifyComputePerInstanceStatistics extends TestBase {
     (2.0, 3, 0.78, 0.99, 2.0),
     (3.0, 4, 0.12, 0.34, 3.0)))
     .toDF(labelColumn, "col1", "col2", "col3", predictionColumn)
+
+  test("Copy preserves the UID and configured parameters") {
+    val stage = configuredStage()
+    val copied = stage.copy(ParamMap.empty).asInstanceOf[ComputePerInstanceStatistics]
+
+    assert(copied.uid === stage.uid)
+    assert(copied.getLabelCol === "label")
+    assert(copied.getScoresCol === "scores")
+    assert(copied.getScoredLabelsCol === "scoredLabels")
+    assert(copied.getScoredProbabilitiesCol === "scoredProbabilities")
+    assert(copied.getEvaluationMetric === MetricConstants.RegressionMetricsName)
+  }
+
+  test("Copy applies extra parameters without dropping configured parameters") {
+    val stage = configuredStage()
+    val copied = stage.copy(ParamMap(stage.labelCol -> "otherLabel"))
+      .asInstanceOf[ComputePerInstanceStatistics]
+
+    assert(copied.uid === stage.uid)
+    assert(copied.getLabelCol === "otherLabel")
+    assert(copied.getScoresCol === "scores")
+    assert(copied.getScoredLabelsCol === "scoredLabels")
+    assert(copied.getScoredProbabilitiesCol === "scoredProbabilities")
+    assert(copied.getEvaluationMetric === MetricConstants.RegressionMetricsName)
+  }
+
+  test("Transform with a parameter map uses the copied configuration") {
+    val regressionData = spark.createDataFrame(Seq(
+      (1.0, 3.0, 0.5),
+      (2.0, 0.0, 2.5)))
+      .toDF("label", "otherLabel", "scores")
+    val stage = configuredStage()
+
+    def losses(df: DataFrame): Seq[(Double, Double)] =
+      df.select(MetricConstants.L1LossMetric, MetricConstants.L2LossMetric)
+        .collect().map(row => (row.getDouble(0), row.getDouble(1))).toSeq
+
+    assert(losses(stage.transform(regressionData)) === Seq((0.5, 0.25), (0.5, 0.25)))
+    assert(losses(stage.transform(regressionData, ParamMap(stage.labelCol -> "otherLabel"))) ===
+      Seq((2.5, 6.25), (2.5, 6.25)))
+    assert(stage.getLabelCol === "label")
+  }
 
   test("Smoke test for evaluating a dataset") {
     val scoreModelName = SchemaConstants.ScoreModelPrefix + "_test model"
@@ -173,6 +216,15 @@ class VerifyComputePerInstanceStatistics extends TestBase {
       assert(l1Loss === loss)
       assert(l2Loss === loss * loss)
     })
+  }
+
+  private def configuredStage(): ComputePerInstanceStatistics = {
+    new ComputePerInstanceStatistics()
+      .setLabelCol("label")
+      .setScoresCol("scores")
+      .setScoredLabelsCol("scoredLabels")
+      .setScoredProbabilitiesCol("scoredProbabilities")
+      .setEvaluationMetric(MetricConstants.RegressionMetricsName)
   }
 
   private def validatePerInstanceClassificationStatistics(evaluatedData: DataFrame): Unit = {
