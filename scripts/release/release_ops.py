@@ -68,6 +68,19 @@ STATES = {"planned", "existing", "unknown", "pending", "failed", "complete"}
 ADO_BASE = "https://dev.azure.com/msdata/A365/_apis"
 COUNTERS = ("SYNAPSEML_PATCH_VERSION", "SYNAPSEML_INTERNAL_PATCH_VERSION")
 FAMILY_ORDER = ("maven", "pip", "upack")
+# Only the standalone 1.2.1 Spark 4.3 plan at f50116d807 can omit Fabric.
+SPARK43_FABRIC_EXCEPTION_PLAN = (
+    "852b18b2eb847c03f149dae68d72b855e4d1eb1ef7b4d9fdbe91912c0c52ac22"
+)
+SPARK43_TEST_PARAMETERS = {
+    "testStyle",
+    "testUnit",
+    "testPython",
+    "testR",
+    "testDatabricksE2E",
+    "testFabricE2E",
+    "testWebsiteSamples",
+}
 ADVISORY_TASKS = {
     "Cache sbt launcher boot": ("d53ccab4-555e-4494-9d06-11db043fb4a9", "2"),
     "Cache sbt ivy dependencies": ("d53ccab4-555e-4494-9d06-11db043fb4a9", "2"),
@@ -966,8 +979,23 @@ def _publish_flag(repository, target, family):
     return f"build_{repo}_{family}_{suffix}"
 
 
-def _operation(plan, action, families, legacy_oss_maven_variables=False):
+def _operation(
+    plan,
+    action,
+    families,
+    legacy_oss_maven_variables=False,
+    *,
+    skip_spark43_fabric=False,
+):
     matrix.require_execution_plan(plan)
+    if skip_spark43_fabric and (
+        plan.plan_id != SPARK43_FABRIC_EXCEPTION_PLAN
+        or action["id"] != "maven.oss.spark4.3"
+        or legacy_oss_maven_variables
+    ):
+        raise ReleaseError(
+            "The Fabric exception requires the standalone Spark 4.3 1.2.1 Maven plan"
+        )
     families = [family for family in FAMILY_ORDER if family in families]
     allowed = {"maven"} if action["kind"] == "maven" else {"pip", "upack"}
     if not families or not set(families) <= allowed.intersection(plan.families):
@@ -1009,6 +1037,8 @@ def _operation(plan, action, families, legacy_oss_maven_variables=False):
             "release_plan_base64": payload,
             "release_plan_id": plan.plan_id,
         }
+        if skip_spark43_fabric:
+            parameters["testFabricE2E"] = False
         if legacy_oss_maven_variables:
             variables = {
                 "SYNAPSEML_RELEASE_PLAN_ID": plan.plan_id,
@@ -1058,6 +1088,8 @@ def _operation(plan, action, families, legacy_oss_maven_variables=False):
         "target": target.key,
         "families": families,
     }
+    if skip_spark43_fabric:
+        identity["testFabricE2E"] = False
     return {
         "id": hashlib.sha256(canonical(identity)).hexdigest(),
         "families": families,
@@ -1072,6 +1104,10 @@ def _accepted_operation(plan, action, families, recorded):
     current = _operation(plan, action, families)
     if recorded == current:
         return current
+    if plan.plan_id == SPARK43_FABRIC_EXCEPTION_PLAN:
+        waived = _operation(plan, action, families, skip_spark43_fabric=True)
+        if canonical(recorded) == canonical(waived):
+            return waived
     if action["kind"] == "maven" and action["repository"] == "oss":
         legacy = _operation(plan, action, families, legacy_oss_maven_variables=True)
         if recorded == legacy:
@@ -1264,6 +1300,13 @@ def _validate_state(data, plan):
                 )
         else:
             command_ok = action["command"] == blueprint["command"]
+            if not command_ok and plan.plan_id == SPARK43_FABRIC_EXCEPTION_PLAN:
+                command_ok = (
+                    action["command"]
+                    == _operation(
+                        plan, action, [action["family"]], skip_spark43_fabric=True
+                    )["command"]
+                )
             if (
                 not command_ok
                 and action["kind"] == "maven"
@@ -1494,10 +1537,11 @@ def inspect_locks(plan, path):
 class StateStore:
     """Directory-local plan claim and exclusive, compare-before-replace writes."""
 
-    def __init__(self, path, plan, must_exist=False):
+    def __init__(self, path, plan, must_exist=False, *, missing_state_error=None):
         self.path, self.lock, self.claim, self.guard = _ledger_paths(path, plan)
         self.plan = plan
         self.must_exist = must_exist
+        self.missing_state_error = missing_state_error
         self.owner = uuid.uuid4().hex
         self.fingerprint = None
         self.owned_locks = {}
@@ -1659,7 +1703,8 @@ class StateStore:
                 self.loaded_version = raw["schema_version"]
             elif self.must_exist:
                 raise ReleaseError(
-                    "Release state does not exist; run preflight or resume first"
+                    self.missing_state_error
+                    or "Release state does not exist; run preflight or resume first"
                 )
             else:
                 self.state = _new_state(self.plan)
@@ -1957,6 +2002,26 @@ def _validate_build(plan, action, build, remote):
         )
     parameters = _parameters(build)
     expected = action["operation"]["parameters"]
+    if action["target"] == "spark4.3" and "testFabricE2E" in parameters:
+        # The pipeline defaults to true. Only a validated waived operation overrides it.
+        expected = {"testFabricE2E": True, **expected}
+    if plan.plan_id == SPARK43_FABRIC_EXCEPTION_PLAN:
+        if not _parameter_equal(parameters.get("publishArtifacts", True), True):
+            raise ReleaseError(
+                "Azure artifact publishing requires publishArtifacts=true"
+            )
+        for key, value in parameters.items():
+            if not key.startswith("test") or _parameter_equal(
+                value, expected.get(key, True)
+            ):
+                continue
+            if key not in SPARK43_TEST_PARAMETERS:
+                raise ReleaseError(
+                    "Azure test selection differs from the approved operation"
+                )
+            raise ReleaseError(
+                f"Azure template parameter {key} differs from the approved operation"
+            )
     for key, value in expected.items():
         if key not in parameters or not _parameter_equal(parameters[key], value):
             raise ReleaseError(
@@ -2715,7 +2780,7 @@ def _refresh(plan, state, remote):
     _observe(state)
 
 
-def _adopt(plan, state, specifications, remote):
+def _adopt(plan, state, specifications, remote, *, skip_spark43_fabric=False):
     requests = []
     seen = set()
     assigned = {}
@@ -2767,7 +2832,9 @@ def _adopt(plan, state, specifications, remote):
                     raise ReleaseError(
                         "Adopted Azure build did not select this action's family"
                     )
-            operation = _operation(plan, action, families)
+            operation = _operation(
+                plan, action, families, skip_spark43_fabric=skip_spark43_fabric
+            )
         candidate = {**action, "operation": operation, "build_id": build_id}
         _validate_build(plan, candidate, build, remote)
         if action["operation"] is not None and action["build_id"] is None:
@@ -3124,7 +3191,16 @@ def _retry(plan, store, identifier, remote):
     _queue(plan, store, group, remote, retry_snapshot=retry_snapshot)
 
 
-def _queue(plan, store, actions, remote, retry_snapshot=None, deadline=None):
+def _queue(
+    plan,
+    store,
+    actions,
+    remote,
+    retry_snapshot=None,
+    deadline=None,
+    *,
+    skip_spark43_fabric=False,
+):
     store.state["policy"] = _policy(plan, remote)
     if deadline is not None and monotonic() >= deadline:
         return
@@ -3155,7 +3231,12 @@ def _queue(plan, store, actions, remote, retry_snapshot=None, deadline=None):
     if retry_snapshot is not None:
         absence = actions[0]["attempts"][-1]["proof"]["absence"]
         _validate_absence(plan, actions, store.state["destinations"], absence)
-    operation = _operation(plan, actions[0], [action["family"] for action in actions])
+    operation = _operation(
+        plan,
+        actions[0],
+        [action["family"] for action in actions],
+        skip_spark43_fabric=skip_spark43_fabric,
+    )
     timestamp = now()
     for action in actions:
         action.update(
@@ -3247,7 +3328,15 @@ def _queue(plan, store, actions, remote, retry_snapshot=None, deadline=None):
         store.save()
 
 
-def _execute(plan, store, remote, stop_on_blocker=False, deadline=None):
+def _execute(
+    plan,
+    store,
+    remote,
+    stop_on_blocker=False,
+    deadline=None,
+    *,
+    skip_spark43_fabric=False,
+):
     state = store.state
     attempted = set()
     for action in state["actions"]:
@@ -3281,11 +3370,18 @@ def _execute(plan, store, remote, stop_on_blocker=False, deadline=None):
                 and not other["blocked"]
             ]
         attempted.update(value["id"] for value in group)
-        _queue(plan, store, group, remote, deadline=deadline)
+        _queue(
+            plan,
+            store,
+            group,
+            remote,
+            deadline=deadline,
+            skip_spark43_fabric=skip_spark43_fabric,
+        )
     _observe(state)
 
 
-def _report(state, apply):
+def _report(plan, state, apply):
     complete = (
         bool(state["actions"])
         and all(action["status"] == "complete" for action in state["actions"])
@@ -3307,6 +3403,16 @@ def _report(state, apply):
         "dependency_inventory": state["dependency_inventory"],
         "actions": [
             {
+                **(
+                    {
+                        "testFabricE2E": False,
+                        "operation_id": _operation(
+                            plan, action, ["maven"], skip_spark43_fabric=True
+                        )["id"],
+                    }
+                    if "testFabricE2E=false" in action["command"]
+                    else {}
+                ),
                 **{
                     key: copy.deepcopy(action[key])
                     for key in (
@@ -3603,7 +3709,7 @@ def verified_evidence(plan, state_path, remote=None):
             raise
         store.save()
         report = copy.deepcopy(inventory)
-        if not _report(state, False)["complete"]:
+        if not _report(plan, state, False)["complete"]:
             return report
         groups = {}
         for action in state["actions"]:
@@ -3687,19 +3793,70 @@ def verified_evidence(plan, state_path, remote=None):
 
 def _reconcile(plan, args, service, must_exist=False, deadline=None):
     apply = getattr(args, "apply", False)
+    skip_fabric = getattr(args, "skip_spark43_fabric", False)
+    approval = getattr(args, "approve_operation", None)
     adoptions = getattr(args, "adopt", [])
     retries = getattr(args, "retry", [])
+    resume_waiver = (
+        skip_fabric and args.command == "resume" and not adoptions and not retries
+    )
+    waiver_preview_error = (
+        "A saved waived preview is required. Run preflight --skip-spark43-fabric "
+        "with the same --plan and --state paths before resume."
+    )
+    if approval is not None and not (apply and resume_waiver):
+        raise ReleaseError(
+            "--approve-operation is only for --apply --skip-spark43-fabric without adoption or retry"
+        )
+    if skip_fabric:
+        # Reject an ineligible request before StateStore claims a ledger path.
+        waived = _operation(
+            plan, build_actions(plan)[0], ["maven"], skip_spark43_fabric=True
+        )
+        if approval is not None and approval != waived["id"]:
+            raise ReleaseError(
+                "--approve-operation must match the waived Spark 4.3 submission"
+            )
     context = (
         StateStore(
             args.state,
             plan,
-            must_exist=must_exist or args.command == "status" or bool(retries),
+            must_exist=must_exist
+            or args.command == "status"
+            or bool(retries)
+            or resume_waiver,
+            missing_state_error=waiver_preview_error if resume_waiver else None,
         )
         if args.state
         else nullcontext(None)
     )
     with context as store:
         state = store.state if store is not None else _new_state(plan)
+        if skip_fabric:
+            action = state["actions"][0]
+            if action["operation"] is not None and action["operation"] != waived:
+                raise ReleaseError("Cannot change Fabric selection after submission")
+            if resume_waiver and action["operation"] is None:
+                if action["command"] != waived["command"]:
+                    raise ReleaseError(waiver_preview_error)
+                if apply and approval is None:
+                    raise ReleaseError(
+                        "Use --approve-operation with the reviewed waived operation_id"
+                    )
+            elif args.command == "preflight":
+                action["command"] = waived["command"]
+        elif plan.plan_id == SPARK43_FABRIC_EXCEPTION_PLAN:
+            (action,) = state["actions"]
+            if (
+                action["operation"] is None
+                and "testFabricE2E=false" in action["command"]
+            ):
+                if apply:
+                    raise ReleaseError(
+                        "Repeat --skip-spark43-fabric for the waived preview"
+                    )
+                if args.command == "preflight":
+                    action["command"] = _operation(plan, action, ["maven"])["command"]
         policy, destinations, inventory, dependencies = _probes(plan, service)
         if state["destinations"] is not None and state["destinations"] != destinations:
             raise ReleaseError(
@@ -3716,7 +3873,7 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
             _retry(plan, store, retries[0], service)
         else:
             if adoptions:
-                _adopt(plan, state, adoptions, service)
+                _adopt(plan, state, adoptions, service, skip_spark43_fabric=skip_fabric)
                 store.save()
             try:
                 _refresh(plan, state, service)
@@ -3738,10 +3895,11 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
                 service,
                 stop_on_blocker=getattr(args, "wait", False),
                 deadline=deadline,
+                skip_spark43_fabric=skip_fabric,
             )
         if store is not None:
             store.save()
-        return _report(state, apply)
+        return _report(plan, state, apply)
 
 
 def main(argv=None, remote=None):
@@ -3751,6 +3909,12 @@ def main(argv=None, remote=None):
         command = commands.add_parser(name)
         command.add_argument("--plan", required=True)
         command.add_argument("--state", required=name != "preflight")
+        if name in {"preflight", "resume"}:
+            command.add_argument(
+                "--skip-spark43-fabric",
+                action="store_true",
+                help="Omit Fabric E2E only for the standalone Spark 4.3 1.2.1 Maven plan",
+            )
         if name in {"status", "resume"}:
             command.add_argument(
                 "--wait",
@@ -3776,6 +3940,11 @@ def main(argv=None, remote=None):
         if name == "resume":
             command.add_argument("--apply", action="store_true")
             command.add_argument("--approve-plan", metavar="PLAN_ID")
+            command.add_argument(
+                "--approve-operation",
+                metavar="OPERATION_ID",
+                help="Approve the saved operation ID for a new Spark 4.3 Fabric exception",
+            )
             command.add_argument(
                 "--adopt",
                 action="append",
