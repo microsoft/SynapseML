@@ -4,7 +4,7 @@ Synthetic regression model for Python-to-Scala input encoding. No user data.
 
 Generated with Python 3.11.8, LightGBM 3.3.5, NumPy 1.26.4, pandas 2.0.3,
 SciPy 1.17.1, scikit-learn 1.9.1 and wheel 0.48.0 on Linux x86-64.
-The native parity check uses lightgbmlib 3.3.510. This records one tested pair,
+The native parity check uses lightgbmlib 4.7.0. This records one tested pair,
 not compatibility between arbitrary LightGBM releases.
 
 From the repository root in that environment:
