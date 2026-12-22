@@ -2183,20 +2183,20 @@ def test_spark43_fabric_opt_out_is_bound_to_the_operation_and_evidence(
 
 
 @pytest.mark.parametrize("preview", [None, "default"])
-def test_spark43_waived_apply_requires_a_saved_waived_preview(
-    cli, spark43_candidate, preview
+@pytest.mark.parametrize("apply", [False, True])
+def test_spark43_waived_resume_requires_a_saved_waived_preview(
+    cli, spark43_candidate, preview, apply
 ):
     plan = spark43_candidate
     if preview:
         assert cli("preflight", plan=plan)[0] == 0
     before = cli.state.read_bytes() if preview else None
-    (item,) = ops.build_actions(plan)
-    waived = ops._operation(plan, item, ["maven"], skip_spark43_fabric=True)
-    code, _, error = cli(
-        plan=plan,
-        apply=True,
-        extra=["--skip-spark43-fabric", "--approve-operation", waived["id"]],
-    )
+    extra = ["--skip-spark43-fabric"]
+    if apply:
+        (item,) = ops.build_actions(plan)
+        waived = ops._operation(plan, item, ["maven"], skip_spark43_fabric=True)
+        extra += ["--approve-operation", waived["id"]]
+    code, _, error = cli(plan=plan, apply=apply, extra=extra)
     assert code == 2 and "preflight" in error
     if preview:
         assert cli.state.read_bytes() == before

@@ -548,6 +548,7 @@ Use the updated operator from `master`. Keep the tagged source and plan unchange
 
 1. Save the preview with `preflight --skip-spark43-fabric` and the separate plan and state paths.
 2. Repeat `--skip-spark43-fabric` on the read-only `resume` in step 3.
+   This command cannot create a waived preview or replace a Fabric-enabled preview.
 3. Verify that both reports show only `maven.oss.spark4.3` with `testFabricE2E: false`
    and the same `operation_id`. Obtain the release owner's approval of the exact plan
    and operation IDs. Plan approval alone does not authorize this exception.

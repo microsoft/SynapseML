@@ -3795,8 +3795,10 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
     approval = getattr(args, "approve_operation", None)
     adoptions = getattr(args, "adopt", [])
     retries = getattr(args, "retry", [])
-    submit_waiver = apply and skip_fabric and not adoptions and not retries
-    if approval is not None and not submit_waiver:
+    resume_waiver = (
+        skip_fabric and args.command == "resume" and not adoptions and not retries
+    )
+    if approval is not None and not (apply and resume_waiver):
         raise ReleaseError(
             "--approve-operation is only for --apply --skip-spark43-fabric without adoption or retry"
         )
@@ -3816,7 +3818,7 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
             must_exist=must_exist
             or args.command == "status"
             or bool(retries)
-            or submit_waiver,
+            or resume_waiver,
         )
         if args.state
         else nullcontext(None)
@@ -3827,16 +3829,16 @@ def _reconcile(plan, args, service, must_exist=False, deadline=None):
             action = state["actions"][0]
             if action["operation"] is not None and action["operation"] != waived:
                 raise ReleaseError("Cannot change Fabric selection after submission")
-            if submit_waiver and action["operation"] is None:
+            if resume_waiver and action["operation"] is None:
                 if action["command"] != waived["command"]:
                     raise ReleaseError(
-                        "Save the waived preview with preflight --skip-spark43-fabric before submission"
+                        "Save the waived preview with preflight --skip-spark43-fabric before resume"
                     )
-                if approval is None:
+                if apply and approval is None:
                     raise ReleaseError(
                         "Use --approve-operation with the reviewed waived operation_id"
                     )
-            elif not apply:
+            elif args.command == "preflight":
                 action["command"] = waived["command"]
         elif plan.plan_id == SPARK43_FABRIC_EXCEPTION_PLAN:
             (action,) = state["actions"]
