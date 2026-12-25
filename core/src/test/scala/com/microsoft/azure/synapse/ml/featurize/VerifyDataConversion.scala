@@ -232,6 +232,21 @@ class VerifyDataConversions extends TestBase with TransformerFuzzing[DataConvers
     assert(tsDF.except(res).count == 0)
   }
 
+  test("Test that missing dates stay missing in each direction") {
+    val strings = Seq(Some("1986-07-27 12:48:00.123"), None).toDF("Col0")
+    val timestamps = strings.select($"Col0".cast("timestamp").as("Col0"))
+    val longs = Seq(Some(f.parse("1986-07-27 12:48:00.123").getTime), None).toDF("Col0")
+    for ((inDF, convTo, expected) <- Seq(
+      (strings, "date", timestamps),
+      (longs, "date", timestamps),
+      (timestamps, "string", strings),
+      (timestamps, "long", longs))) {
+      val res = new DataConversion().setCols(Array("Col0")).setConvertTo(convTo)
+        .setDateTimeFormat("yyyy-MM-dd HH:mm:ss.SSS").transform(inDF)
+      assert(res.collect().toSet === expected.collect().toSet, s"${inDF.schema("Col0").dataType} to $convTo")
+    }
+  }
+
   def generateRes(convTo: String, inDF: DataFrame): DataFrame = {
     val result = new DataConversion()
       .setCols(Array("bool", "byte", "short", "int", "long", "float", "double", "intstring", "doublestring"))

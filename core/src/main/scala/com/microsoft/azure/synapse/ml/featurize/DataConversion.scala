@@ -138,11 +138,12 @@ class DataConversion(override val uid: String) extends Transformer
     require(outType == StringType || outType == LongType, "Date only converts to string or long")
     val res = outType match {
       case LongType =>
-        val getTime = udf((t: java.sql.Timestamp)=>t.getTime)
+        val getTime = udf((t: java.sql.Timestamp)=>Option(t).map(_.getTime))
         df.withColumn(columnName, getTime(df(columnName)))
       case StringType =>
         val parseTimeString = udf((t: java.sql.Timestamp)=>{
-          val f: java.text.SimpleDateFormat = new java.text.SimpleDateFormat($(dateTimeFormat));f.format(t)})
+          val f: java.text.SimpleDateFormat = new java.text.SimpleDateFormat($(dateTimeFormat))
+          Option(t).map(f.format(_))})
         df.withColumn(columnName, parseTimeString(df(columnName)))
     }
     res
@@ -154,7 +155,7 @@ class DataConversion(override val uid: String) extends Transformer
     val res = inType match {
       case StringType =>
         val f = new java.text.SimpleDateFormat($(dateTimeFormat))
-        val parseTimeFromString = udf((t: String)=>{new Timestamp(f.parse(t).getTime)})
+        val parseTimeFromString = udf((t: String)=>Option(t).map(s => new Timestamp(f.parse(s).getTime)))
         df.withColumn(columnName, parseTimeFromString(df(columnName)).cast("timestamp")).as(columnName)
       case LongType =>
         val longToTimestamp = udf((t: Long)=>{new java.sql.Timestamp(t)})
