@@ -106,6 +106,10 @@ class CleanMissingData(override val uid: String) extends Estimator[CleanMissingD
       row.get(i) match {
         case n: Double => n
         case n: Int => n.toDouble
+        case n: Long => n.toDouble
+        case n: Float => n.toDouble
+        case n: Short => n.toDouble
+        case n: Byte => n.toDouble
         case _ => throw new UnsupportedOperationException("Unknown type in row")
       }
     }.toArray

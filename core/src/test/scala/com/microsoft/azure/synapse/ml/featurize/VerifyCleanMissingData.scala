@@ -110,6 +110,25 @@ class VerifyCleanMissingData extends TestBase with EstimatorFuzzing[CleanMissing
     verifyReplacementValues(dataset, result, medianValues)
   }
 
+  test("Test for cleaning missing data with mean and median on each numeric type") {
+    val rows = Seq(Some(10), None, Some(20), Some(60)).toDF("value")
+    for {
+      dataType <- Seq("byte", "short", "int", "long", "float", "double")
+      (mode, expectedFill) <- Seq(CleanMissingData.MeanOpt -> 30.0, CleanMissingData.MedianOpt -> 20.0)
+    } {
+      val df = rows.select($"value".cast(dataType).as("value"))
+      val result = new CleanMissingData()
+        .setInputCols(Array("value"))
+        .setOutputCols(Array("value"))
+        .setCleaningMode(mode)
+        .fit(df)
+        .transform(df)
+      assert(result.schema("value").dataType === df.schema("value").dataType)
+      val values = result.select($"value".cast("double")).as[Double].collect().sorted
+      assert(values === Array(10.0, 20.0, expectedFill, 60.0), s"$mode on $dataType")
+    }
+  }
+
   test("Test for cleaning missing data with custom value") {
     val dataset = createMockDataset
     val customValue = -1.5
